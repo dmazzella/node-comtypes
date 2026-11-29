@@ -5,20 +5,23 @@ import type { BorrowedReference } from "../automation/variant.ts";
 import { VARIANT_SIZE, comReference, writeVariant } from "../automation/variant.ts";
 import { classifyParamType } from "../commethod.ts";
 import type { ParamInfo, ParamKind } from "../commethod.ts";
-import { COMError } from "../errors.ts";
+import { checkHRESULT, COMError } from "../errors.ts";
 import { GUID, toGUID } from "../guid.ts";
 import type { GUIDLike } from "../guid.ts";
 import { DISP_E_BADINDEX, TYPE_E_ELEMENTNOTFOUND, CLASS_E_NOAGGREGATION, CONNECT_E_CANNOTCONNECT, CONNECT_E_NOCONNECTION, E_FAIL, E_NOINTERFACE, E_NOTIMPL, E_POINTER, E_UNEXPECTED, S_FALSE, S_OK } from "../hresult.ts";
 import { derivesFrom } from "../interface.ts";
 import type { InterfaceDef, InterfacePointer, MethodSpec } from "../interface.ts";
+import { IAgileObject, IWeakReference } from "../interfaces/agile.ts";
 import { IClassFactory } from "../interfaces/classfactory.ts";
 import { IConnectionPoint, IConnectionPointContainer, IProvideClassInfo2 } from "../interfaces/connectionpoint.ts";
 import { IDispatch, IEnumVARIANT } from "../interfaces/dispatch.ts";
 import { ISupportErrorInfo } from "../interfaces/errorinfo.ts";
 import { IUnknown } from "../interfaces/unknown.ts";
-import { POINTER_SIZE, writeMemory } from "../low-level/native.ts";
+import { IID_IMarshal } from "../low-level/iids.ts";
+import { isAggregateClass, ole32, POINTER_SIZE, writeMemory } from "../low-level/native.ts";
 import { QueryInterfaceAt, rawAddRef, rawQueryInterface, rawRelease, readGuidString, vtableEntry } from "../low-level/vtable.ts";
 import { COMPointer, setLocalThreading, sync } from "../pointer.ts";
+import { onApartmentTeardown } from "../tracking.ts";
 import { ReturnHRESULT, dispatchGetIDsOfNames, dispatchInvoke, defaultIdsOfNames, defaultInvoke } from "./automation.ts";
 import type { InvokeArguments } from "./automation.ts";
 import { setErrorInfo } from "./errorinfo.ts";
@@ -26,7 +29,9 @@ import { typeLibLocationOf } from "../typelib/coclass.ts";
 import type { TypeLibLocation } from "../typelib/coclass.ts";
 import { loadTypeLib } from "../typelib/load.ts";
 import { ITypeInfo, ITypeLib } from "../interfaces/typeinfo.ts";
-import { callbackArgtype, decodeIndirect, decodeInput, encodeOutput, resetOutput } from "./marshal.ts";
+import { callbackArgtype, decodeIndirect, decodeInput, encodeOutput, resetOutput, structureBytes } from "./marshal.ts";
+
+const IID_IMARSHAL_KEY = IID_IMarshal.toString();
 
 /**
  * `apartment`: vtable callbacks run on the calling thread, which must be the
@@ -60,8 +65,12 @@ interface State {
   connectionPoints: Map<string, ConnectionPoint> | null;
   /** Aggregated inner non-delegating `IUnknown` (COM / WinRT aggregation). */
   inner: OwnedRef | null;
+  /** Aggregated Windows Free-Threaded Marshaler non-delegating `IUnknown` (`CoCreateFreeThreadedMarshaler`). */
+  ftm: bigint | null;
   /** Delegated interface IID (uppercase braced) -> cached interface pointer. */
   delegates: Map<string, OwnedRef> | null;
+  /** Cached weak reference wrapper, held weakly so it can be collected once unused. */
+  weakReference: WeakRef<WeakReference> | null;
 }
 
 // Block address -> object. Weak: the JavaScript object owns its blocks; while
@@ -124,8 +133,9 @@ function vtableFor(iface: InterfaceDef<any>, threading: Threading): bigint {
   let vtable = byThreading.get(threading);
   if (!vtable) {
     const callbacks = iface.allMethods.map((spec, slot) => {
-      const restype = slot === 1 || slot === 2 ? ctypes.c_uint32 : spec.restype === ctypes.HRESULT ? ctypes.c_int32 : spec.restype;
-      const argtypes = [ctypes.c_void_p, ...spec.argtypes.map(callbackArgtype)];
+      const structReturn = slot > 2 && spec.restype !== ctypes.HRESULT && isAggregateClass(spec.restype) ? spec.restype : null;
+      const restype = slot === 1 || slot === 2 ? ctypes.c_uint32 : spec.restype === ctypes.HRESULT ? ctypes.c_int32 : structReturn ? ctypes.c_void_p : spec.restype;
+      const argtypes = structReturn ? [ctypes.c_void_p, ctypes.c_void_p, ...spec.argtypes.map(callbackArgtype)] : [ctypes.c_void_p, ...spec.argtypes.map(callbackArgtype)];
       const handler = (self: bigint | null, ...args: unknown[]) => dispatchSlot(self, iface, slot, args);
       if (threading === "free") return ctypes.threadSafeCallback(handler as never, restype as never, argtypes, "stdcall").unref();
       return ctypes.WINFUNCTYPE(restype, ...argtypes)(handler as never) as unknown as ctypes.CallbackWrapper;
@@ -170,7 +180,7 @@ function releaseArguments(values: readonly unknown[]): void {
   for (const value of values) if (value instanceof COMPointer && !value.released) value.Release();
 }
 
-function callCommethod(object: COMObject, implementation: Callable, spec: ServerSpec, declaring: InterfaceDef<any>, args: unknown[]): number {
+function callCommethod(object: COMObject, implementation: Callable, spec: ServerSpec, declaring: InterfaceDef<any>, args: unknown[], rawReturn = false): unknown {
   const params = spec.params ?? [];
   const kinds = kindsOf(spec);
   const inputs: unknown[] = [];
@@ -194,7 +204,7 @@ function callCommethod(object: COMObject, implementation: Callable, spec: Server
       outputs.push({ kind: kinds[index], address, inout: param.input });
     });
     const result = implementation.apply(object, inputs);
-    if (!outputs.length) return typeof result === "number" ? result : S_OK;
+    if (!outputs.length) return rawReturn ? result : typeof result === "number" ? result : S_OK;
     const values = outputs.length === 1 ? [result] : result;
     if (!Array.isArray(values) || values.length !== outputs.length) throw new TypeError(`${spec.name} must return ${outputs.length} values`);
     outputs.forEach((output, index) => {
@@ -279,9 +289,28 @@ export class COMObject {
   static {
     queryReference = (object, iid) => {
       const address = object.#blockFor(iid);
-      if (address === null) return null;
-      object.#addRef();
-      return address;
+      if (address !== null) {
+        object.#addRef();
+        return address;
+      }
+      const guid = toGUID(iid);
+      const key = guid.toString();
+      const delegated = object.#state.delegates?.get(key);
+      if (delegated) {
+        rawAddRef(delegated.address);
+        return delegated.address;
+      }
+      const ftm = object.#state.ftm;
+      if (ftm && key === IID_IMARSHAL_KEY) {
+        const [hr, ptr] = rawQueryInterface(ftm, guid);
+        return hr >= 0 && ptr ? ptr : null;
+      }
+      const inner = object.#state.inner;
+      if (inner) {
+        const [hr, ptr] = rawQueryInterface(inner.address, guid);
+        return hr >= 0 && ptr ? ptr : null;
+      }
+      return null;
     };
     dispatchSlot = (self, iface, slot, args) => {
       const entry = self ? instances.get(self) : undefined;
@@ -308,7 +337,7 @@ export class COMObject {
       return block;
     });
     const addresses = blocks.map((block) => ctypes.addressof(block));
-    this.#state = { references: 0, info, blocks, addresses, connectionPoints: null, inner: null, delegates: null };
+    this.#state = { references: 0, info, blocks, addresses, connectionPoints: null, inner: null, ftm: null, delegates: null, weakReference: null };
     const reference = new WeakRef<COMObject>(this);
     addresses.forEach((address, index) => instances.set(address, { object: reference, index }));
     forget.register(this, Object.freeze([...addresses]));
@@ -329,6 +358,15 @@ export class COMObject {
       } catch (error) {
         (this.constructor as typeof COMObject).onError?.(error, this);
       } finally {
+        if (state.connectionPoints) {
+          for (const [key, point] of state.connectionPoints) {
+            if (point.refCount === 0) {
+              point.disconnectAll();
+              state.connectionPoints.delete(key);
+            }
+          }
+          if (state.connectionPoints.size === 0) state.connectionPoints = null;
+        }
         this.releaseAggregate();
       }
     }
@@ -359,6 +397,14 @@ export class COMObject {
       ctypes.writeValue(out, ctypes.c_void_p, delegated.address);
       return S_OK;
     }
+    const ftm = this.#state.ftm;
+    if (ftm && iidKey === IID_IMARSHAL_KEY) {
+      try {
+        return QueryInterfaceAt(vtableEntry(ftm, 0))(ftm, riid, out);
+      } catch {
+        return E_NOINTERFACE;
+      }
+    }
     const inner = this.#state.inner;
     if (inner) {
       try {
@@ -374,6 +420,26 @@ export class COMObject {
     const spec = iface.allMethods[slot] as ServerSpec;
     const declaring = declaringInterface(iface, slot);
     const hresult = spec.restype === ctypes.HRESULT;
+    const structReturn = !hresult && isAggregateClass(spec.restype) ? spec.restype : null;
+    if (structReturn) {
+      const sret = args[0] as bigint | null;
+      if (!sret) return 0n;
+      const methodArgs = args.slice(1);
+      try {
+        const implementation = implementationOf(this, spec);
+        if (!implementation) {
+          writeMemory(sret, Buffer.alloc(ctypes.sizeof(structReturn as ctypes.StructureClass)));
+          return sret;
+        }
+        const value = spec.marshal ? callCommethod(this, implementation, spec, declaring, methodArgs, true) : implementation.apply(this, methodArgs);
+        writeMemory(sret, structureBytes(structReturn, value));
+        return sret;
+      } catch (error) {
+        (this.constructor as typeof COMObject).onError?.(error, this);
+        writeMemory(sret, Buffer.alloc(ctypes.sizeof(structReturn as ctypes.StructureClass)));
+        return sret;
+      }
+    }
     try {
       const implementation = implementationOf(this, spec);
       if (!implementation) return hresult ? E_NOTIMPL : spec.restype === null ? undefined : 0;
@@ -405,7 +471,9 @@ export class COMObject {
   supportsInterface(iid: GUIDLike): boolean {
     if (this.#blockFor(iid) !== null) return true;
     const guid = toGUID(iid);
-    if (this.#state.delegates?.has(guid.toString())) return true;
+    const key = guid.toString();
+    if (this.#state.delegates?.has(key)) return true;
+    if (this.#state.ftm && key === IID_IMARSHAL_KEY) return true;
     const inner = this.#state.inner;
     if (inner) {
       const [hr, ptr] = rawQueryInterface(inner.address, guid);
@@ -493,11 +561,27 @@ export class COMObject {
     if (prev.owned) rawRelease(prev.address);
   }
 
-  /** Release the attached aggregate inner object and all cached delegate references. */
+  /**
+   * Aggregate the Windows Free-Threaded Marshaler (`CoCreateFreeThreadedMarshaler`)
+   * so `QueryInterface(IMarshal)` forwards to the FTM without creating reference
+   * cycles. Can be combined with {@link setAggregateInner}.
+   */
+  enableFreeThreadedMarshaler(): void {
+    if (this.#state.ftm !== null) return;
+    const out = new ctypes.c_void_p();
+    checkHRESULT(ole32().CoCreateFreeThreadedMarshaler(this.#state.addresses[0], ctypes.byref(out)), "CoCreateFreeThreadedMarshaler");
+    if (!out.value) throw new COMError(E_POINTER, { method: "CoCreateFreeThreadedMarshaler" });
+    this.#state.ftm = out.value;
+  }
+
+  /** Release the attached aggregate inner object, FTM, and all cached delegate references. */
   releaseAggregate(): void {
     const inner = this.#state.inner;
     this.#state.inner = null;
     if (inner?.owned) rawRelease(inner.address);
+    const ftm = this.#state.ftm;
+    this.#state.ftm = null;
+    if (ftm) rawRelease(ftm);
     const delegates = this.#state.delegates;
     this.#state.delegates = null;
     if (delegates) {
@@ -515,10 +599,16 @@ export class COMObject {
       this.#addRef();
       return COMPointer.fromAddress(address, iface) as InterfacePointer<T>;
     }
-    const delegated = this.#state.delegates?.get(iface.iid.toString());
+    const key = iface.iid.toString();
+    const delegated = this.#state.delegates?.get(key);
     if (delegated) {
       rawAddRef(delegated.address);
       return COMPointer.fromAddress(delegated.address, iface) as InterfacePointer<T>;
+    }
+    const ftm = this.#state.ftm;
+    if (ftm && key === IID_IMARSHAL_KEY) {
+      const [hr, ptr] = rawQueryInterface(ftm, iface.iid);
+      if (hr >= 0 && ptr) return COMPointer.fromAddress(ptr, iface) as InterfacePointer<T>;
     }
     const inner = this.#state.inner;
     if (inner) {
@@ -548,6 +638,16 @@ export class COMObject {
   // ── ISupportErrorInfo ──
   InterfaceSupportsErrorInfo(riid: GUID | null): number {
     return riid && this.supportsInterface(riid) ? S_OK : S_FALSE;
+  }
+
+  // ── IWeakReferenceSource ──
+  /** Return a weak reference (`IWeakReference`) to this `COMObject`. */
+  GetWeakReference(): WeakReference {
+    const existing = this.#state.weakReference?.deref();
+    if (existing) return existing;
+    const weak = this.#state.info.threading === "free" ? new FreeWeakReference(this) : new WeakReference(this);
+    this.#state.weakReference = new WeakRef(weak);
+    return weak;
   }
 
   // ── IDispatch (late binding over the JavaScript members) ──
@@ -679,6 +779,7 @@ function dispatchTypeInfoSource(object: COMObject): { iface: InterfaceDef<any>; 
 }
 
 const typeLibraries = new Map<string, COMPointer>();
+onApartmentTeardown(() => typeLibraries.clear());
 
 /**
  * Type library of a class: `_reg_typelib_` (with `_typelib_path_`), else the
@@ -813,9 +914,49 @@ export class ConnectionPoint extends COMObject {
     throw new COMError(E_NOTIMPL);
   }
 
-  _final_release_(): void {
-    // The container keeps its connection points; sinks stay until Unadvise.
+  /** Disconnect and release every advised sink (called automatically when the container is released). */
+  disconnectAll(): void {
+    for (const sink of this.#sinks.values()) {
+      if (!sink.released) sink.Release();
+    }
+    this.#sinks.clear();
   }
+
+  _final_release_(): void {
+    // No COM client holds this connection point anymore; release any forgotten sinks.
+    this.disconnectAll();
+  }
+}
+
+/**
+ * `IWeakReference` implementation for a JavaScript `COMObject`. Resolves to
+ * `null` (`S_OK` with `*objectReference = NULL`) once the target's native
+ * reference count drops to zero, matching COM/WinRT weak-reference semantics.
+ */
+export class WeakReference extends COMObject {
+  static _com_interfaces_ = [IWeakReference, IAgileObject];
+  readonly #target: WeakRef<COMObject>;
+
+  constructor(target: COMObject) {
+    super();
+    this.#target = new WeakRef(target);
+  }
+
+  Resolve(riid: bigint | null, objectReference: bigint | null): number {
+    if (!objectReference) return E_POINTER;
+    ctypes.writeValue(objectReference, ctypes.c_void_p, 0n);
+    if (!riid) return E_POINTER;
+    const target = this.#target.deref();
+    if (!target || target.refCount === 0) return S_OK;
+    const address = queryObject(target, readGuidString(riid));
+    if (address === null) return E_NOINTERFACE;
+    ctypes.writeValue(objectReference, ctypes.c_void_p, address);
+    return S_OK;
+  }
+}
+
+class FreeWeakReference extends WeakReference {
+  static override _threading_: Threading = "free";
 }
 
 /** `IClassFactory` creating instances of a `COMObject` class. */

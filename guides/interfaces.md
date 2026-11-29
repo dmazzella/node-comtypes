@@ -44,20 +44,20 @@ A trailing `named({ name: value })` passes arguments by name at runtime. Missing
 
 The type declared in a `COMMETHOD` parameter is the **value** type (`out` adds the indirection automatically; Python-style `["out"], POINTER(T)` is also accepted):
 
-| Parameter type                                                | `in`                                                                                                                                | `out`                                         |
-| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `BSTR`                                                        | `string \| null` (allocated and freed)                                                                                              | `string` (freed automatically)                |
-| `LPOLESTR`                                                    | `string \| null`                                                                                                                    | `string \| null` (`CoTaskMemFree`)            |
-| `VARIANT`                                                     | Any JS value **by value**; an existing `VARIANT` instance is passed as-is                                                           | Converted JS value, cleared                   |
-| Interface (`IFoo`), `SELF`                                    | `COMPointer`, dynamic object or `COMObject` (queried for `IFoo` when needed)                                                        | Owned `InterfacePointer<typeof IFoo> \| null` |
-| `SAFEARRAY(vt)`                                               | Array, typed array, or `typed(...)`                                                                                                 | `unknown[] \| null`, destroyed                |
-| `REFGUID` / `REFIID` / `REFCLSID`                             | `GUID` or GUID string                                                                                                               | `GUID`                                        |
-| `GUID` and other `Structure`s                                 | Structure instance or plain object, by value                                                                                        | Structure instance                            |
-| Simple types (`c_int32`, `c_double`, `wintypes.VARIANT_BOOL`) | Same as `node-ctypes`                                                                                                               | `.value`                                      |
-| `POINTER(T)`                                                  | Raw pointers (`bigint`, `Buffer`, arrays, structs) pass through; for `VARIANT`, simple and struct types, values use a temporary `T` | Same as `T`                                   |
-| `DATE`                                                        | `Date` or OLE Automation date number                                                                                                | `Date`                                        |
-| `CURRENCY`                                                    | `number`, exact decimal `string`, or `bigint` (whole units)                                                                         | `number`                                      |
-| `lazy(() => IFoo)`                                            | Forward/mutual interface reference                                                                                                  | Owned `InterfacePointer<typeof IFoo> \| null` |
+| Parameter type                                                | `in`                                                                                                                                       | `out`                                         |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- |
+| `BSTR`                                                        | `string \| null` (allocated and freed)                                                                                                     | `string` (freed automatically)                |
+| `LPOLESTR`                                                    | `string \| null`                                                                                                                           | `string \| null` (`CoTaskMemFree`)            |
+| `VARIANT`                                                     | Any JS value **by value**; an existing `VARIANT` instance is passed as-is                                                                  | Converted JS value, cleared                   |
+| Interface (`IFoo`), `SELF`                                    | `COMPointer`, dynamic object or `COMObject` (queried for `IFoo` when needed)                                                               | Owned `InterfacePointer<typeof IFoo> \| null` |
+| `SAFEARRAY(vt)`                                               | Array, typed array, or `typed(...)`                                                                                                        | `unknown[] \| null`, destroyed                |
+| `REFGUID` / `REFIID` / `REFCLSID`                             | `GUID` or GUID string                                                                                                                      | `GUID`                                        |
+| `GUID` and other `Structure`s / `Union`s                      | Structure/Union instance or plain object, by value                                                                                         | Structure/Union instance                      |
+| Simple types (`c_int32`, `c_double`, `wintypes.VARIANT_BOOL`) | Same as `node-ctypes`                                                                                                                      | `.value`                                      |
+| `POINTER(T)`                                                  | Raw pointers (`bigint`, `Buffer`, arrays, structs) pass through; for `VARIANT`, simple, struct and union types, values use a temporary `T` | Same as `T`                                   |
+| `DATE`                                                        | `Date` or OLE Automation date number                                                                                                       | `Date`                                        |
+| `CURRENCY`                                                    | `number`, exact decimal `string`, or `bigint` (whole units)                                                                                | `number`                                      |
+| `lazy(() => IFoo)`                                            | Forward/mutual interface reference                                                                                                         | Owned `InterfacePointer<typeof IFoo> \| null` |
 
 For `POINTER(VARIANT)`, a COM pointer is marshaled as a `VT_DISPATCH` / `VT_UNKNOWN` value (not a raw address), and `undefined` passes a `VT_EMPTY` `VARIANT`.
 
@@ -111,13 +111,41 @@ export const IShellLinkWPart = COMInterface({
 // link.GetPath(buffer, 260, null, 0): Promise<number>; sync(link).GetPath(...): number
 ```
 
-Prefer `c_int32` / `c_uint32` for `LONG` / `DWORD` / `ULONG` (the `wintypes` aliases map 32-bit `long` types to `bigint` in `node-ctypes`). In-memory structures such as `GUID` can be passed to `POINTER(T)` parameters. `pointer.callMethod(name, ...args)` invokes any slot by name. Interface definitions register globally by IID (most recent wins) unless `register: false` is set.
+Prefer `c_int32` / `c_uint32` for `LONG` / `DWORD` / `ULONG` (the `wintypes` aliases map 32-bit `long` types to `bigint` in `node-ctypes`). In-memory structures such as `GUID` can be passed to `POINTER(T)` parameters (`new GUID(buffer)` copies 16 bytes; use `GUID.from_buffer(buffer)` for a live view). `pointer.callMethod(name, ...args)` invokes any slot by name. Interface definitions register globally by IID (most recent wins) unless `register: false` is set.
+
+## Struct and union return values (MSVC `sret` ABI)
+
+On Windows (x86, x64 and ARM64), MSVC C++ virtual member functions that return a `struct` or `union` by value — including small 8-byte POD structs such as Direct2D's `D2D1_SIZE_F` / `D2D1_PIXEL_FORMAT` or Direct3D's `D3D12_CPU_DESCRIPTOR_HANDLE` — pass a hidden return-buffer pointer (`sret`) as the second parameter right after `this` (`void* (this, void* __sret, ...args)`).
+
+Whenever a `STDMETHOD` or `COMMETHOD` declares a `node-ctypes` `Structure` or `Union` class as its `restype`, `node-comtypes` applies this ABI automatically across synchronous calls (`sync()`), asynchronous executor calls, Electron mirror mode, and JavaScript `COMObject` servers:
+
+```typescript
+import { c_float, Structure } from "node-ctypes";
+import { COMInterface, COMMETHOD, IUnknown } from "@node-ctypes/comtypes";
+
+class D2D1_SIZE_F extends Structure {
+  static _fields_ = [
+    ["width", c_float],
+    ["height", c_float],
+  ] as const;
+  declare width: number;
+  declare height: number;
+}
+
+const IHasSize = COMInterface({
+  name: "IHasSize",
+  iid: "{...}",
+  extends: IUnknown,
+  methods: [COMMETHOD([], D2D1_SIZE_F, "GetSize")], // passes hidden sret buffer automatically
+});
+```
 
 ## Built-in interfaces
 
 `@node-ctypes/comtypes/interfaces` (also re-exported from `@node-ctypes/comtypes`) ships ready-to-use declarations:
 
-- **COM core**: `IUnknown`, `IClassFactory`, `IErrorInfo`, `ICreateErrorInfo`, `ISupportErrorInfo`, `IServiceProvider` (with `queryService(object, sid, IFoo)`)
+- **COM core**: `IUnknown`, `IClassFactory`, `IErrorInfo`, `ICreateErrorInfo`, `ISupportErrorInfo`, `IRestrictedErrorInfo`, `IServiceProvider` (with `queryService(object, sid, IFoo)`)
+- **Agile, weak references and marshaling**: `IAgileObject`, `IWeakReference`, `IWeakReferenceSource` (with `resolveWeakReference(weak, IFoo)`), `IMarshal`
 - **Automation**: `IDispatch`, `IEnumVARIANT`, `ITypeInfo`, `ITypeLib`, `ITypeComp`, `IProvideClassInfo`, `IProvideClassInfo2`, `ICreateTypeLib`, `ICreateTypeLib2`, `ICreateTypeInfo`
 - **Connection points**: `IConnectionPoint`, `IConnectionPointContainer`, `IEnumConnections`, `IEnumConnectionPoints`
 - **Persistence and storage**: `IPersist`, `IPersistFile`, `IPropertyBag`, `IPersistPropertyBag`, `IPropertyBag2`, `IPersistPropertyBag2`, `IErrorLog`, `ISequentialStream`, `IStream`

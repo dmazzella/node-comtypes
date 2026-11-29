@@ -23,8 +23,8 @@ children:
 - [Defining interfaces](interfaces.md) — `COMMETHOD`, dispinterfaces (`DISPMETHOD` / `DISPPROPERTY`), `STDMETHOD`, built-in interfaces
 - [Type libraries](typelib.md) — `GetModule`, code generation (`node-comtypes generate`), creating and registering type libraries
 - [Events and message pump](events-and-pump.md) — `GetEvents`, `ShowEvents`, `COMObject` event sources, `waitAndPumpMessages` and `startMessagePump`
-- [COM servers](servers.md) — `COMObject`, late binding, COM aggregation and delegation, `LocalServer32` registration
-- [Errors and limits](errors.md) — `COMError`, `IErrorInfo`, `EXCEPINFO`, Visual Basic errors, compatibility and limits
+- [COM servers](servers.md) — `COMObject`, late binding, COM aggregation/delegation, weak references, Free-Threaded Marshaler, `LocalServer32` registration
+- [Errors and limits](errors.md) — `COMError`, `IErrorInfo`, `IRestrictedErrorInfo`, `EXCEPINFO`, Visual Basic errors, compatibility and limits
 - [Python comtypes correspondence](python-comtypes.md) — Python `comtypes` API mapped to `node-comtypes`
 - [Building, testing and internals](contributing.md) — scripts, mirror-mode testing, CI and release workflow
 

@@ -115,21 +115,25 @@ onExecutorStopping((stopping, gen) => {
   }
 });
 
-function executorGlobalTable(): Promise<bigint> {
-  const target = executorTarget();
-  const generation = executorGeneration();
-  if (executorTable?.generation === generation) return executorTable.address;
+function executorGlobalTable(target: ctypes.Executor = executorTarget(), gen: number = executorGeneration()): Promise<bigint> {
+  if (executorTable?.generation === gen) return executorTable.address;
   const out = new c_void_p();
   const entry: { address: Promise<bigint>; resolved: bigint | null; readonly generation: number } = {
     address: null as unknown as Promise<bigint>,
     resolved: null,
-    generation,
+    generation: gen,
   };
   entry.address = ole32()
     .CoCreateInstance.callOn(target, CLSID_StdGlobalInterfaceTable._buffer, null, CLSCTX_INPROC_SERVER, IID_IGlobalInterfaceTable._buffer, ctypes.byref(out))
     .then(
       (hr) => {
         if (hr < 0 || !out.value) throw new COMError(hr, { method: "CoCreateInstance(StdGlobalInterfaceTable)" });
+        if (executorTable !== entry || !executorAlive(gen)) {
+          RefCountAt(vtableEntry(out.value, 2))
+            .callOn(target, out.value)
+            .catch(() => undefined);
+          throw new Error("COM executor stopped while initializing GlobalInterfaceTable");
+        }
         entry.resolved = out.value;
         return out.value;
       },
@@ -153,18 +157,21 @@ export function releaseOnExecutor(address: bigint, generation: number): void {
 
 /**
  * A reference to the home pointer `address` usable on the executor (owned by
- * the executor), through the Global Interface Table; `null` when the
- * interface cannot be marshaled (no proxy/stub).
+ * the executor), through the Global Interface Table, together with the
+ * executor generation that owns it; `null` when the interface cannot be
+ * marshaled (no proxy/stub).
  */
-export async function referenceForExecutor(address: bigint, iid: GUID): Promise<bigint | null> {
+export async function referenceForExecutor(address: bigint, iid: GUID): Promise<{ readonly address: bigint; readonly generation: number } | null> {
   const table = homeGlobalTable();
   const cookie = new c_uint32();
   if (RegisterAt(vtableEntry(table, 3))(table, address, iid._buffer, ctypes.byref(cookie)) < 0) return null;
   try {
-    const executorTableAddress = await executorGlobalTable();
+    const target = executorTarget();
+    const gen = executorGeneration();
+    const executorTableAddress = await executorGlobalTable(target, gen);
     const out = new c_void_p();
-    const hr = await GetAt(vtableEntry(executorTableAddress, 5)).callOn(executorTarget(), executorTableAddress, cookie.value, iid._buffer, ctypes.byref(out));
-    return hr >= 0 && out.value ? out.value : null;
+    const hr = await GetAt(vtableEntry(executorTableAddress, 5)).callOn(target, executorTableAddress, cookie.value, iid._buffer, ctypes.byref(out));
+    return hr >= 0 && out.value ? { address: out.value, generation: gen } : null;
   } finally {
     RevokeAt(vtableEntry(table, 4))(table, cookie.value);
   }

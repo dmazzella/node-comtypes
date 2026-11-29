@@ -10,6 +10,7 @@ import { GUID } from "./guid.ts";
 import { E_NOINTERFACE } from "./hresult.ts";
 import type { InterfaceDef, InterfacePointer, MethodSpec, SyncPointer } from "./interface.ts";
 import { IID_IUnknown } from "./low-level/iids.ts";
+import { isAggregateClass, refreshMirror } from "./low-level/native.ts";
 import { functionCache, rawQueryInterface, rawRelease, vtableEntry, vtableEntryFromTable, vtableOf } from "./low-level/vtable.ts";
 import { track, untrack } from "./tracking.ts";
 import type { Reference } from "./tracking.ts";
@@ -22,6 +23,8 @@ function isCOMPointer(value: unknown): value is COMPointer {
   return value instanceof COMPointer || (typeof value === "object" && value !== null && (value as Record<symbol, unknown>)[COM_POINTER_BRAND] === true);
 }
 
+const MAX_VTABLE_CACHES_PER_INTERFACE = 1024;
+
 // Per-interface, per-vtable-pointer bound-slot cache shared across all COMPointer instances of a COM class.
 const vtableMethodCaches = new WeakMap<InterfaceDef<any>, Map<bigint, (Callable | undefined)[]>>();
 
@@ -29,7 +32,13 @@ function vtableSlotsFor(iface: InterfaceDef<any>, vtable: bigint): (Callable | u
   let byVtable = vtableMethodCaches.get(iface);
   if (!byVtable) vtableMethodCaches.set(iface, (byVtable = new Map()));
   let slots = byVtable.get(vtable);
-  if (!slots) byVtable.set(vtable, (slots = []));
+  if (!slots) {
+    if (byVtable.size >= MAX_VTABLE_CACHES_PER_INTERFACE) {
+      const oldest = byVtable.keys().next().value;
+      if (oldest !== undefined) byVtable.delete(oldest);
+    }
+    byVtable.set(vtable, (slots = []));
+  }
   return slots;
 }
 
@@ -70,21 +79,40 @@ export interface SlotOwner {
 export function createSlot(spec: MethodSpec, owner: SlotOwner): Slot {
   const label = `${owner.name}::${spec.name}`;
   const hresult = spec.restype === ctypes.HRESULT;
+  // MSVC C++ member-function ABI (x86/x64/ARM64): COM virtual methods returning
+  // a struct/union by value always receive a hidden return buffer pointer (`sret`)
+  // as the second argument right after `this`, even for 8-byte POD structs
+  // (e.g. Direct2D `GetSize()`, `GetPixelFormat()`, Direct3D `GetDesc()`).
+  const structReturn = !hresult && isAggregateClass(spec.restype) ? spec.restype : null;
   // IUnknown methods never set error info (and QueryInterface failures are common).
   const errorInfo = !owner.iid.equals(IID_IUnknown);
-  const nativeRestype = hresult ? ctypes.c_int32 : spec.restype;
+  const nativeRestype = hresult ? ctypes.c_int32 : structReturn ? ctypes.c_void_p : spec.restype;
   // One array per slot: the executor caches its bindings by it.
-  const nativeArgtypes: readonly ctypes.FFIType[] = [ctypes.c_void_p, ...spec.argtypes];
-  const cache = functionCache(() => ctypes.WINFUNCTYPE(nativeRestype, ctypes.c_void_p, ...spec.argtypes)) as (address: bigint) => Callable;
+  const nativeArgtypes: readonly ctypes.FFIType[] = structReturn ? [ctypes.c_void_p, ctypes.c_void_p, ...spec.argtypes] : [ctypes.c_void_p, ...spec.argtypes];
+  const cache = functionCache(() => ctypes.WINFUNCTYPE(nativeRestype, ...nativeArgtypes)) as (address: bigint) => Callable;
   const errcheck = (result: number, _fn: unknown, args: unknown[]) => {
-    if (result < 0) throw new COMError(result, { method: label, details: errorInfo ? errorInfoFor(args[0] as bigint, owner.iid) : null });
+    if (result < 0) throw new COMError(result, { method: label, details: errorInfo ? errorInfoFor(args[0] as bigint, owner.iid, result) : null });
     return result;
   };
   const { marshal, marshalAsync } = spec;
+  const invokeStructSync = structReturn
+    ? (fn: Callable, address: bigint, nativeArgs: readonly unknown[]) => {
+        const out = new structReturn();
+        fn(address, out._buffer, ...nativeArgs);
+        refreshMirror(out._buffer);
+        return out;
+      }
+    : null;
   return {
     spec,
     label,
-    call: marshal ? (fn, address, args) => marshal(fn, address, args, owner.definition!) : (fn, address, args) => fn(address, ...args),
+    call: invokeStructSync
+      ? marshal
+        ? (fn, address, args) => marshal((addr, ...nativeArgs) => invokeStructSync(fn, addr, nativeArgs), address, args, owner.definition!)
+        : (fn, address, args) => invokeStructSync(fn, address, args)
+      : marshal
+        ? (fn, address, args) => marshal(fn, address, args, owner.definition!)
+        : (fn, address, args) => fn(address, ...args),
     bind(address) {
       const fn = cache(address) as Callable & { errcheck: ctypes.ErrcheckCallback | null };
       if (hresult && fn.errcheck !== errcheck) fn.errcheck = errcheck;
@@ -92,14 +120,23 @@ export function createSlot(spec: MethodSpec, owner: SlotOwner): Slot {
     },
     callAsync(entry, target, args, context) {
       // Promise steps instead of an async function: this runs for every method call.
-      const run = (native: readonly unknown[], results: readonly ResultLocation[]): Promise<unknown> =>
-        executorCall({ fn: entry, restype: nativeRestype, argtypes: nativeArgtypes, args: [target, ...native], ...(hresult && errorInfo ? { errorInfo: { object: target, iid: owner.iid } } : {}) }, { operation: context.operation }).then(
-          ({ value, details }) => {
-            if (hresult && (value as number) < 0) throw new COMError(value as number, { method: label, details });
-            const locations = context.results?.length ? [...results, ...context.results] : results;
-            return context.handOver && locations.length ? handOver(locations).then(() => value) : value;
-          },
-        );
+      const run = structReturn
+        ? (native: readonly unknown[], results: readonly ResultLocation[]): Promise<unknown> => {
+            const out = new structReturn();
+            return executorCall({ fn: entry, restype: nativeRestype, argtypes: nativeArgtypes, args: [target, out._buffer, ...native] }, { operation: context.operation }).then(() => {
+              refreshMirror(out._buffer);
+              const locations = context.results?.length ? [...results, ...context.results] : results;
+              return context.handOver && locations.length ? handOver(locations).then(() => out) : out;
+            });
+          }
+        : (native: readonly unknown[], results: readonly ResultLocation[]): Promise<unknown> =>
+            executorCall({ fn: entry, restype: nativeRestype, argtypes: nativeArgtypes, args: [target, ...native], ...(hresult && errorInfo ? { errorInfo: { object: target, iid: owner.iid } } : {}) }, { operation: context.operation }).then(
+              ({ value, details }) => {
+                if (hresult && (value as number) < 0) throw new COMError(value as number, { method: label, details });
+                const locations = context.results?.length ? [...results, ...context.results] : results;
+                return context.handOver && locations.length ? handOver(locations).then(() => value) : value;
+              },
+            );
       return marshalAsync ? marshalAsync(run, args, owner.definition!) : run(args, []);
     },
   };
@@ -338,14 +375,14 @@ export class COMPointer<I extends InterfaceDef = InterfaceDef> implements Dispos
 
   #proxyRoute(address: bigint, state: PointerState): Promise<Route> {
     return referenceForExecutor(address, this.interface.iid).then(
-      (executorAddress) => {
-        if (!executorAddress) return (state.route = HOME);
-        const route: Route = { kind: "proxy", address: executorAddress, generation: executorGeneration() };
-        if (this.#reference.released) {
-          releaseOnExecutor(executorAddress, route.generation);
+      (resolved) => {
+        if (!resolved) return (state.route = HOME);
+        const route: Route = { kind: "proxy", address: resolved.address, generation: resolved.generation };
+        if (this.#reference.released || !executorAlive(route.generation)) {
+          releaseOnExecutor(resolved.address, route.generation);
           return (state.route = HOME);
         }
-        executorReferences.register(this, { address: executorAddress, generation: route.generation }, state);
+        executorReferences.register(this, { address: resolved.address, generation: route.generation }, state);
         return (state.route = route);
       },
       () => (state.route = HOME),

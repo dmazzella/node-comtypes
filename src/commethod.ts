@@ -12,7 +12,7 @@ import { GUID, toGUID } from "./guid.ts";
 import type { GUIDLike } from "./guid.ts";
 import { HRESULT, derivesFrom } from "./interface.ts";
 import type { InterfaceDef, InterfacePointer, MethodKind, MethodMarshal, MethodMarshalAsync, MethodSpec } from "./interface.ts";
-import { allocBSTR, flushMirror, ole32, oleaut32, readBSTR, refreshMirror, takeCoTaskMemString } from "./low-level/native.ts";
+import { allocBSTR, flushMirror, isAggregateClass, isPointerType, ole32, oleaut32, readBSTR, refreshMirror, takeCoTaskMemString } from "./low-level/native.ts";
 import { rawAddRef, rawQueryInterface, rawRelease } from "./low-level/vtable.ts";
 import { COMPointer } from "./pointer.ts";
 import type { BorrowedReference } from "./automation/variant.ts";
@@ -252,16 +252,8 @@ function isInterfaceDef(type: unknown): type is InterfaceDef<any> {
   return typeof type === "object" && type !== null && "Pointer" in type && "iid" in type && "slots" in type;
 }
 
-function isStructureClass(type: unknown): type is new (...args: any[]) => ctypes.Structure {
-  return typeof type === "function" && type.prototype instanceof ctypes.Structure;
-}
-
 function isSimpleType(type: unknown): type is ctypes.SimpleCDataConstructor {
   return typeof type === "function" && (type as { _isSimpleCData?: boolean })._isSimpleCData === true;
-}
-
-function isPointerType(type: unknown): type is ctypes.PointerTypeDef {
-  return typeof type === "object" && type !== null && "_type_" in type && "_pointerTo" in type;
 }
 
 function pointerHolder(arg: (out: InstanceType<typeof ctypes.c_void_p>) => unknown, read: (address: bigint | null) => unknown, release: (address: bigint) => void, initial: bigint | null = null): Holder {
@@ -454,9 +446,9 @@ const variantCodec: Codec = {
   },
 };
 
-function structureCodec(type: new (...args: any[]) => ctypes.Structure): Codec {
+function structureCodec(type: new (...args: any[]) => ctypes.CDataAggregate): Codec {
   const guid = type === GUID || type.prototype instanceof GUID;
-  const make = (value: unknown): ctypes.Structure => {
+  const make = (value: unknown): ctypes.CDataAggregate => {
     if (value instanceof type) return value;
     if (value === undefined || value === null) return new type();
     if (guid && typeof value === "string") return new type(value);
@@ -511,7 +503,7 @@ function isRawPointerValue(value: unknown): boolean {
 /** `POINTER(T)` input: raw pointers pass through, plain values are copied to a temporary `T`. */
 function pointerCodec(type: ctypes.PointerTypeDef): Codec {
   const base = type._type_ as unknown;
-  const target = base === VARIANT || isSimpleType(base) || isStructureClass(base) ? codecFor(base as ComParamType) : null;
+  const target = base === VARIANT || isSimpleType(base) || isAggregateClass(base) ? codecFor(base as ComParamType) : null;
   return {
     ffi: type,
     input(value, cleanup, self) {
@@ -542,7 +534,7 @@ export type ParamKind =
   | { readonly kind: "date" }
   | { readonly kind: "currency" }
   | { readonly kind: "variant" }
-  | { readonly kind: "struct"; readonly type: new (...args: any[]) => ctypes.Structure }
+  | { readonly kind: "struct"; readonly type: new (...args: any[]) => ctypes.CDataAggregate }
   | { readonly kind: "simple"; readonly type: ctypes.SimpleCDataConstructor }
   | { readonly kind: "pointer"; readonly type: ctypes.PointerTypeDef; readonly base: ParamKind }
   | { readonly kind: "raw"; readonly type: ctypes.FFIType };
@@ -571,7 +563,7 @@ export function classifyParamType(type: ComParamType): ParamKind {
   }
   if (type === VARIANT) return { kind: "variant" };
   if (isInterfaceDef(type)) return { kind: "interface", iface: type };
-  if (isStructureClass(type)) return { kind: "struct", type };
+  if (isAggregateClass(type)) return { kind: "struct", type };
   if (isSimpleType(type)) return { kind: "simple", type };
   if (isPointerType(type)) return { kind: "pointer", type, base: classifyParamType(type._type_ as ComParamType) };
   return { kind: "raw", type: type as ctypes.FFIType };

@@ -2,10 +2,12 @@ import * as ctypes from "node-ctypes";
 import { GUID } from "./guid.ts";
 import type { COMErrorDetails } from "./errors.ts";
 import { IID_ISupportErrorInfo } from "./low-level/iids.ts";
-import { oleaut32, takeBSTR } from "./low-level/native.ts";
-import { PointerArgAt, rawQueryInterface, rawRelease, vtableEntry } from "./low-level/vtable.ts";
+import { combase, oleaut32, takeBSTR } from "./low-level/native.ts";
+import { functionCache, PointerArgAt, rawQueryInterface, rawRelease, vtableEntry } from "./low-level/vtable.ts";
 
-const { c_uint32, c_void_p } = ctypes;
+const { c_int32, c_uint32, c_void_p } = ctypes;
+
+const RestrictedDetailsAt = functionCache(() => ctypes.WINFUNCTYPE(c_int32, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p));
 
 function readBSTR(errorInfo: bigint, slot: number): string | null {
   const out = new c_void_p();
@@ -39,21 +41,66 @@ export function takeErrorInfo(): COMErrorDetails | null {
 }
 
 /**
- * Error details for a failed method of interface `iid` called on `object`:
- * read only if the object declares `ISupportErrorInfo` support for `iid`,
- * as Python ctypes/comtypes do.
+ * Take the current thread's `IRestrictedErrorInfo` (`GetRestrictedErrorInfo`),
+ * clearing it. When `expectedHresult` is provided, returns `null` if the stored
+ * restricted error does not match that HRESULT.
  */
-export function errorInfoFor(object: bigint, iid: GUID): COMErrorDetails | null {
+export function takeRestrictedErrorInfo(expectedHresult?: number): COMErrorDetails | null {
+  const api = combase();
+  if (!api) return null;
+  const out = new c_void_p();
+  if (api.GetRestrictedErrorInfo(ctypes.byref(out)) !== 0 || !out.value) return null;
+  const restricted = out.value;
+  try {
+    const desc = new c_void_p();
+    const err = new c_int32();
+    const restrictedDesc = new c_void_p();
+    const capabilitySid = new c_void_p();
+    const hr = RestrictedDetailsAt(vtableEntry(restricted, 3))(restricted, ctypes.byref(desc), ctypes.byref(err), ctypes.byref(restrictedDesc), ctypes.byref(capabilitySid));
+    const descriptionText = hr >= 0 ? takeBSTR(desc.value) : null;
+    const restrictedText = hr >= 0 ? takeBSTR(restrictedDesc.value) : null;
+    const capabilityText = hr >= 0 ? takeBSTR(capabilitySid.value) : null;
+    if (hr < 0) return null;
+    if (expectedHresult !== undefined && err.value !== expectedHresult) return null;
+    const referenceText = readBSTR(restricted, 4);
+    const trimmedRestricted = restrictedText?.trim() || null;
+    const trimmedDescription = descriptionText?.trim() || null;
+    return {
+      guid: null,
+      source: null,
+      description: trimmedRestricted ?? trimmedDescription,
+      helpFile: null,
+      helpContext: 0,
+      restrictedDescription: trimmedRestricted,
+      capabilitySid: capabilityText?.trim() || null,
+      reference: referenceText?.trim() || null,
+    };
+  } catch {
+    return null;
+  } finally {
+    rawRelease(restricted);
+  }
+}
+
+/**
+ * Error details for a failed method of interface `iid` called on `object`:
+ * reads `IErrorInfo` when the object declares `ISupportErrorInfo` support for
+ * `iid` (as Python ctypes/comtypes do), and falls back to `IRestrictedErrorInfo`
+ * (WinRT / modern COM) when `ISupportErrorInfo` is not implemented.
+ */
+export function errorInfoFor(object: bigint, iid: GUID, hresult?: number): COMErrorDetails | null {
   try {
     const [hr, support] = rawQueryInterface(object, IID_ISupportErrorInfo);
-    if (hr < 0 || !support) return null;
-    let supported: boolean;
-    try {
-      supported = PointerArgAt(vtableEntry(support, 3))(support, iid._buffer) === 0;
-    } finally {
-      rawRelease(support);
+    if (hr >= 0 && support) {
+      let supported: boolean;
+      try {
+        supported = PointerArgAt(vtableEntry(support, 3))(support, iid._buffer) === 0;
+      } finally {
+        rawRelease(support);
+      }
+      if (supported) return takeErrorInfo();
     }
-    return supported ? takeErrorInfo() : null;
+    return takeRestrictedErrorInfo(hresult);
   } catch {
     return null;
   }

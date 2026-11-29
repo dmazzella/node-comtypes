@@ -318,3 +318,18 @@ void [temporary, wideLink, service, read, extent, returned];
 
 // @ts-expect-error IShellLinkW has no Save.
 shellLink.Save("x.lnk", 1);
+
+// ── Windows ABI, RestrictedErrorInfo, Agile / WeakRef / FTM ─────────
+import { IAgileObject, IMarshal, IRestrictedErrorInfo, IWeakReference, IWeakReferenceSource, resolveWeakReference, takeRestrictedErrorInfo, CoCreateFreeThreadedMarshaler } from "@node-ctypes/comtypes";
+import { WeakReference } from "@node-ctypes/comtypes/server";
+
+using weakSource = COMPointer.fromAddress(1n, IWeakReferenceSource);
+using weakRef = await weakSource.GetWeakReference();
+const resolvedWeak: InterfacePointer<typeof IUnknown> | null = weakRef ? resolveWeakReference(weakRef, IUnknown) : null;
+const restrictedDetails = takeRestrictedErrorInfo();
+const restrictedText: string | null | undefined = restrictedDetails?.restrictedDescription;
+using ftm = CoCreateFreeThreadedMarshaler(null);
+using marshalPtr = ftm.QueryInterface(IMarshal);
+const weakServer = new WeakReference(jsThing);
+jsThing.enableFreeThreadedMarshaler();
+void [IAgileObject, IRestrictedErrorInfo, IWeakReference, resolvedWeak, restrictedText, marshalPtr, weakServer];

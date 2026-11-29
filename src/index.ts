@@ -3,7 +3,7 @@ export type { GUIDLike } from "./guid.ts";
 export * from "./hresult.ts";
 export { COMError, checkHRESULT, hresultText, systemMessage } from "./errors.ts";
 export type { COMErrorDetails, COMErrorOptions } from "./errors.ts";
-export { takeErrorInfo } from "./errorinfo.ts";
+export { takeErrorInfo, takeRestrictedErrorInfo } from "./errorinfo.ts";
 export { stats, finalize } from "./executor/executor.ts";
 export { run } from "./executor/operations.ts";
 export type { RunOptions } from "./executor/operations.ts";
@@ -64,7 +64,21 @@ export type {
 export { COMPointer } from "./pointer.ts";
 export type { FromAddressOptions } from "./pointer.ts";
 export * from "./constants.ts";
-export { CoInitializeEx, CoInitialize, CoUninitialize, apartment, getApartmentType, getLivePointerCount, CoCreateInstance, CoCreateInstanceEx, CoGetClassObject, CoTaskMemAlloc, CoTaskMemRealloc, CoTaskMemFree } from "./runtime.ts";
+export {
+  CoInitializeEx,
+  CoInitialize,
+  CoUninitialize,
+  apartment,
+  getApartmentType,
+  getLivePointerCount,
+  CoCreateInstance,
+  CoCreateInstanceEx,
+  CoGetClassObject,
+  CoTaskMemAlloc,
+  CoTaskMemRealloc,
+  CoTaskMemFree,
+  CoCreateFreeThreadedMarshaler,
+} from "./runtime.ts";
 export type { Apartment, ApartmentType, CreateInstanceOptions, CreateInstanceExOptions } from "./runtime.ts";
 export * from "./interfaces/index.ts";
 export * from "./automation/index.ts";
@@ -78,4 +92,4 @@ export { marshalInterface, unmarshalInterface, unmarshalDispatch, releaseMarshal
 export type { MarshaledInterface } from "./threads.ts";
 export type { MessagePump, StartMessagePumpOptions } from "./pump.ts";
 
-export const version = "0.2.0";
+export const version = "0.4.0";

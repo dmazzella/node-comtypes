@@ -1,5 +1,5 @@
-export { ole32, oleaut32, allocBSTR, readBSTR, takeBSTR, takeCoTaskMemString, readMemory, writeMemory, isWindows, POINTER_SIZE } from "./native.ts";
-export type { Ole32, OleAut32 } from "./native.ts";
+export { ole32, oleaut32, combase, allocBSTR, readBSTR, takeBSTR, takeCoTaskMemString, readMemory, writeMemory, isWindows, POINTER_SIZE } from "./native.ts";
+export type { Ole32, OleAut32, Combase } from "./native.ts";
 export { vtableEntry, functionCache, rawQueryInterface, rawAddRef, rawRelease } from "./vtable.ts";
 export { executorCall, executorGeneration } from "../executor/executor.ts";
 export type { CallOptions, NativeCall, NativeResult } from "../executor/executor.ts";

@@ -65,12 +65,12 @@ Node.js 24 or later. Also verified in Electron and under `NODE_CTYPES_NO_EXTERNA
 - [Defining interfaces](guides/interfaces.md) — `COMMETHOD`, dispinterfaces (`DISPMETHOD` / `DISPPROPERTY`), `STDMETHOD`, built-in interfaces
 - [Type libraries](guides/typelib.md) — `GetModule`, code generation (`node-comtypes generate`), creating and registering type libraries
 - [Events and message pump](guides/events-and-pump.md) — `GetEvents`, `ShowEvents`, `COMObject` event sources, `waitAndPumpMessages` and `startMessagePump`
-- [COM servers](guides/servers.md) — `COMObject`, late binding, COM aggregation and delegation, `LocalServer32` registration
-- [Errors and limits](guides/errors.md) — `COMError`, `IErrorInfo`, `EXCEPINFO`, Visual Basic errors, compatibility and limits
+- [COM servers](guides/servers.md) — `COMObject`, late binding, COM aggregation/delegation, weak references, Free-Threaded Marshaler, `LocalServer32` registration
+- [Errors and limits](guides/errors.md) — `COMError`, `IErrorInfo`, `IRestrictedErrorInfo`, `EXCEPINFO`, Visual Basic errors, compatibility and limits
 - [Python comtypes correspondence](guides/python-comtypes.md) — Python `comtypes` API mapped to `node-comtypes`
 - [Building, testing and internals](guides/contributing.md) — scripts, mirror-mode testing, CI and release workflow
 
-Detailed internal flows (in Italian): [FLOWS.md](FLOWS.md).
+Release history: [CHANGELOG.md](CHANGELOG.md). Detailed internal flows (in Italian): [FLOWS.md](FLOWS.md).
 
 ---
 

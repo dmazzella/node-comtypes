@@ -72,7 +72,7 @@ describe("COM executor", { skip }, () => {
     const PtInRect = user32!.func("PtInRect", ctypes.c_int32, [ctypes.c_void_p, POINT]);
     const argtypes = [ctypes.c_void_p, POINT];
     const rect = RECT.create({ left: 0, top: 0, right: 10, bottom: 10 });
-    const call = (x: number, y: number) => executorCall({ fn: PtInRect.address, restype: ctypes.c_int32, argtypes, args: [rect, POINT.create({ x, y })] });
+    const call = (x: number, y: number) => executorCall({ fn: PtInRect.address, restype: ctypes.c_int32, argtypes, args: [ctypes.byref(rect), POINT.create({ x, y })] });
     assert.notEqual((await call(5, 5)).value, 0);
     assert.equal((await call(50, 5)).value, 0);
   });

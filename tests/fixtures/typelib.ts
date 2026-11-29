@@ -81,7 +81,7 @@ function addFunctions(info: SyncPointer<typeof import("@node-ctypes/comtypes").I
     const keep: Buffer[] = [];
     const params = Buffer.alloc(ctypes.sizeof(ELEMDESC) * Math.max(1, func.params.length));
     func.params.forEach((param, at) => {
-      const elem = new ELEMDESC(params.subarray(at * ctypes.sizeof(ELEMDESC)));
+      const elem = ELEMDESC.from_buffer(params, at * ctypes.sizeof(ELEMDESC));
       keep.push(...describe(elem.tdesc, param.vt, param.pointer));
       elem.paramdesc.wParamFlags = param.flags;
     });

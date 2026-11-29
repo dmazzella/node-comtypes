@@ -3,7 +3,7 @@ import type { GUID } from "./guid.ts";
 import { formatHRESULT, toHRESULT } from "./hresult.ts";
 import { isWindows } from "./low-level/native.ts";
 
-/** Rich error information from `IErrorInfo` (Python: the `details` tuple). */
+/** Rich error information from `IErrorInfo` or `IRestrictedErrorInfo` (Python: the `details` tuple). */
 export interface COMErrorDetails {
   readonly description: string | null;
   readonly source: string | null;
@@ -14,6 +14,12 @@ export interface COMErrorDetails {
   readonly scode?: number;
   /** Index of the offending argument for `DISP_E_TYPEMISMATCH` / `DISP_E_PARAMNOTFOUND`. */
   readonly argumentIndex?: number;
+  /** Detailed restricted error description from `IRestrictedErrorInfo` (WinRT / modern COM), when available. */
+  readonly restrictedDescription?: string | null;
+  /** Missing capability SID reported by `IRestrictedErrorInfo`, when available. */
+  readonly capabilitySid?: string | null;
+  /** Diagnostic reference string from `IRestrictedErrorInfo::GetReference`, when available. */
+  readonly reference?: string | null;
 }
 
 export interface COMErrorOptions {

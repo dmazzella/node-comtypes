@@ -11,7 +11,7 @@ import type { GUIDLike } from "../guid.ts";
 import { DISP_E_PARAMNOTFOUND } from "../hresult.ts";
 import { derivesFrom } from "../interface.ts";
 import type { InterfaceDef } from "../interface.ts";
-import { allocBSTR, flushMirror, ole32, oleaut32, readBSTR, readMemory, writeMemory } from "../low-level/native.ts";
+import { allocBSTR, flushMirror, isPointerType, ole32, oleaut32, readBSTR, readMemory, refreshMirror, writeMemory } from "../low-level/native.ts";
 import { rawAddRef, rawQueryInterface, rawRelease } from "../low-level/vtable.ts";
 import { COMPointer } from "../pointer.ts";
 
@@ -28,7 +28,7 @@ function writePointer(address: bigint, value: bigint | null): void {
 
 /** Callback argument type: pointers arrive as raw addresses. */
 export function callbackArgtype(type: ctypes.FFIType): ctypes.FFIType {
-  return typeof type === "object" && type !== null && "_type_" in type && "_pointerTo" in type ? ctypes.c_void_p : type;
+  return isPointerType(type) ? ctypes.c_void_p : type;
 }
 
 /** `VT_ERROR`/`DISP_E_PARAMNOTFOUND` (an omitted optional argument) becomes `undefined`. */
@@ -75,7 +75,7 @@ export function decodeInput(kind: ParamKind, native: unknown, self: InterfaceDef
     case "variant":
       return omittedToUndefined(readVariant((native as VARIANT)._buffer));
     case "struct":
-      return (kind.type as unknown as typeof ctypes.Structure).from_buffer_copy((native as ctypes.Structure)._buffer) as ctypes.Structure;
+      return (kind.type as unknown as typeof ctypes.Structure).from_buffer_copy((native as ctypes.CDataAggregate)._buffer) as ctypes.CDataAggregate;
     case "pointer":
       // VARIANT* is a value; other T* stay raw addresses (often arrays, size_is).
       return kind.base.kind === "variant" ? (native ? decodeIndirect(kind.base, native as bigint, self) : undefined) : native;
@@ -106,7 +106,7 @@ export function decodeIndirect(kind: ParamKind, address: bigint, self: Interface
     case "refguid":
       return new GUID(readMemory(address, 16));
     case "struct":
-      return (kind.type as unknown as typeof ctypes.Structure).from_buffer_copy(readMemory(address, ctypes.sizeof(kind.type as ctypes.StructureClass))) as ctypes.Structure;
+      return (kind.type as unknown as typeof ctypes.Structure).from_buffer_copy(readMemory(address, ctypes.sizeof(kind.type as ctypes.StructureClass))) as ctypes.CDataAggregate;
     case "simple":
       return ctypes.readValue(address, kind.type);
     case "pointer":
@@ -134,10 +134,16 @@ export function resetOutput(kind: ParamKind, address: bigint): void {
   }
 }
 
-function structureBytes(type: new (...args: any[]) => ctypes.Structure, value: unknown): Buffer {
-  if (value instanceof type) return value._buffer;
+export function structureBytes(type: new (...args: any[]) => ctypes.CDataAggregate, value: unknown): Buffer {
+  if (value instanceof type) {
+    refreshMirror(value._buffer);
+    return value._buffer;
+  }
+  if (value === undefined || value === null) return Buffer.alloc(ctypes.sizeof(type as ctypes.StructureClass));
   if ((type === GUID || type.prototype instanceof GUID) && (typeof value === "string" || value instanceof GUID)) return toGUID(value as GUIDLike)._buffer;
-  return (type as unknown as typeof ctypes.Structure).create(value as Record<string, unknown>)._buffer;
+  const created = (type as unknown as typeof ctypes.Structure).create(value as Record<string, unknown>);
+  refreshMirror(created._buffer);
+  return created._buffer;
 }
 
 /** Write an `out` value at `address`; `inout` releases the previous value first. */

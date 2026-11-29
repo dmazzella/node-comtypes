@@ -12,12 +12,13 @@ Every failing COM call rejects (for async methods) or throws (for synchronous ca
 - `error.text` — human-readable Win32 system text from `FormatMessageW` (also available directly via `systemMessage(hresult)`)
 - `error.method` — failing call label (e.g. `IShellLinkW::SetPath`, `IDispatch::Invoke(Add)`)
 - `error.details` — structured error details when provided by the server:
-  - **Vtable calls**: `IErrorInfo` (`description`, `source`, `helpFile`, `helpContext`, `guid`), queried only when the object confirms support for the failing interface via `ISupportErrorInfo` (matching Python `comtypes`).
+  - **Vtable calls (classic COM)**: `IErrorInfo` (`description`, `source`, `helpFile`, `helpContext`, `guid`), queried when the object confirms support for the failing interface via `ISupportErrorInfo` (matching Python `comtypes`).
+  - **Vtable calls (WinRT / modern COM)**: when `ISupportErrorInfo` is not implemented, `node-comtypes` falls back automatically to `IRestrictedErrorInfo` (`GetRestrictedErrorInfo` on the home thread, or `QueryInterface(IRestrictedErrorInfo)` on the executor thread's error object) when its `HRESULT` matches the failing call, populating `description`, `restrictedDescription`, `capabilitySid`, and `reference`. You can also read and clear it directly with `takeRestrictedErrorInfo(expectedHresult?)`.
   - **`IDispatch::Invoke`**: for `DISP_E_EXCEPTION`, the `EXCEPINFO` fields and `scode` (servers such as the Scripting runtime often populate only `scode`, whose text is resolved into the message); for `DISP_E_TYPEMISMATCH` and `DISP_E_PARAMNOTFOUND`, `argumentIndex`.
 
 Visual Basic run-time errors (`FACILITY_CONTROL`, `0x800Axxxx`, e.g. from `Scripting.Dictionary`) resolve their descriptions through `vbscript.dll` when that Windows Feature on Demand is installed.
 
-Useful helpers exported from `@node-ctypes/comtypes`: `checkHRESULT(hr, method?)`, `SUCCEEDED(hr)`, `FAILED(hr)`, `hresultHex(hr)`, `hresultName(hr)`, `systemMessage(hr)`.
+Useful helpers exported from `@node-ctypes/comtypes`: `checkHRESULT(hr, method?)`, `SUCCEEDED(hr)`, `FAILED(hr)`, `hresultHex(hr)`, `hresultName(hr)`, `systemMessage(hr)`, `takeErrorInfo()`, `takeRestrictedErrorInfo(expectedHresult?)`.
 
 ## Compatibility and limits
 
@@ -33,4 +34,4 @@ Useful helpers exported from `@node-ctypes/comtypes`: `checkHRESULT(hr, method?)
 - **Custom interface marshaling**: custom vtable interfaces cross apartments/processes only with a registered type library or proxy/stub; `IDispatch` always crosses apartments.
 - **InprocServer32**: in-process DLL servers cannot directly host a Node.js runtime, so `_reg_threading_` and `_reg_clsctx_` have no equivalent; register out-of-process servers via `LocalServer32` (`UseCommandLine`).
 - **`_threading_ = "free"` deadlock**: a `"free"` `COMObject` deadlocks if another thread invokes it while the JS thread is blocked inside a synchronous COM call waiting on that thread.
-- **Objects without `ISupportErrorInfo`**: components such as the Scripting runtime and Shell do not implement `ISupportErrorInfo`, so their vtable failures carry no `error.details`.
+- **Objects without `ISupportErrorInfo` or `IRestrictedErrorInfo`**: classic components such as the Scripting runtime and Shell do not implement `ISupportErrorInfo` and do not originate restricted errors, so their vtable failures carry no `error.details`. WinRT / modern COM objects using `RoOriginateError` populate `error.details` via `IRestrictedErrorInfo` automatically.

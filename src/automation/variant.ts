@@ -782,13 +782,17 @@ export class VARIANT extends ctypes.Structure {
   declare wReserved3: number;
 
   /**
-   * `new VARIANT(value)` converts `value`. As for any node-ctypes structure, a
-   * `Buffer` (or a plain object of fields) is wrapped instead: node-ctypes
-   * builds views (`from_address`, callback arguments) this way. Use
-   * {@link VARIANT.from} to convert a `Buffer` into a `VT_ARRAY | VT_UI1`.
+   * `new VARIANT(value)` converts `value`. A `Buffer` is wrapped instead (a
+   * view of its bytes, as `VARIANT.from_buffer`), and a plain object of fields
+   * initializes the structure. Use {@link VARIANT.from} to convert a `Buffer`
+   * into a `VT_ARRAY | VT_UI1`.
    */
   constructor(value?: unknown) {
-    if (Buffer.isBuffer(value) || (value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype && !recordParts(value))) {
+    if (Buffer.isBuffer(value)) {
+      // node-ctypes (as CPython) reads a positional Buffer as a field value: build the view explicitly.
+      return VARIANT.from_buffer(value) as VARIANT;
+    }
+    if (value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype && !recordParts(value)) {
       super(value);
       return;
     }

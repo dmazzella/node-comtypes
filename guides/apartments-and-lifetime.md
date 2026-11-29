@@ -77,3 +77,8 @@ table.revoke(cookie);
 ```
 
 `IDispatch` always crosses apartments. Custom vtable interfaces need a registered proxy/stub or type library (see [COM servers](servers.md#registration)).
+
+### Agile objects, weak references and the Free-Threaded Marshaler
+
+- **`IAgileObject` / Free-Threaded Marshaler**: objects implementing `IAgileObject` or aggregating the Windows Free-Threaded Marshaler (`IMarshal` with `CLSID_InProcFreeMarshaler`) are detected automatically by the COM executor and called directly without GIT proxies. Use `CoCreateFreeThreadedMarshaler(outer?)` for standalone FTM instances or [`COMObject.enableFreeThreadedMarshaler()`](servers.md#agile-objects-and-weak-references) on JavaScript COM servers.
+- **`IWeakReference` / `IWeakReferenceSource`**: query `IWeakReferenceSource` and call `GetWeakReference()` to obtain an `IWeakReference`, then call `resolveWeakReference(weak, IFoo)` to upgrade it to a strong `InterfacePointer<typeof IFoo>` (or `null` if the target has already been released).

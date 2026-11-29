@@ -168,6 +168,18 @@ export function CoTaskMemFree(pointer: bigint | null): void {
   ole32().CoTaskMemFree(pointer);
 }
 
+/**
+ * Create the aggregatable Windows Free-Threaded Marshaler (`CoCreateFreeThreadedMarshaler`).
+ * Returns the FTM's non-delegating `IUnknown` pointer; when aggregating into a
+ * `COMObject`, prefer {@link COMObject.enableFreeThreadedMarshaler}.
+ */
+export function CoCreateFreeThreadedMarshaler(outer: COMPointer | bigint | null = null): InterfacePointer<typeof IUnknown> {
+  const outerAddress = outer === null ? null : typeof outer === "bigint" ? outer : outer.address;
+  const out = new ctypes.c_void_p();
+  checkHRESULT(ole32().CoCreateFreeThreadedMarshaler(outerAddress, ctypes.byref(out)), "CoCreateFreeThreadedMarshaler");
+  return COMPointer.fromAddress(nonNull(out.value, "CoCreateFreeThreadedMarshaler"), IUnknown);
+}
+
 function nonNull(address: bigint | null, method: string): bigint {
   if (!address) throw new COMError(E_POINTER, { method, text: `${method} returned a NULL interface pointer` });
   return address;

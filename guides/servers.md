@@ -45,8 +45,8 @@ await dict.Add("counter", counter); // pass to native code like any COM object
 
 - **Method dispatch**: vtable methods resolve by name (`Increment`, `_get_Label`, `_set_Label`, `_setref_Label`); property accessors fall back to a JS property of the same name. Unimplemented methods return `E_NOTIMPL`.
 - **Arguments and outputs**:
-  - `COMMETHOD` inputs are decoded automatically; return a single value for one `[out]` parameter or an array for multiple `[out]` parameters (`[in, out]` parameters arrive as inputs and are written back from the return value). A `[in] VARIANT*` arrives decoded; other `T*` pointers arrive as raw addresses.
-  - `STDMETHOD` slots receive raw `node-ctypes` arguments (pointers as `bigint`) and may return an `HRESULT`.
+  - `COMMETHOD` inputs are decoded automatically; return a single value for one `[out]` parameter or an array for multiple `[out]` parameters (`[in, out]` parameters arrive as inputs and are written back from the return value). Methods returning a `Structure` or `Union` by value (`sret` ABI) write the returned instance (or plain object of fields) into the hidden return buffer automatically. A `[in] VARIANT*` arrives decoded; other `T*` pointers arrive as raw addresses.
+  - `STDMETHOD` slots receive raw `node-ctypes` arguments (pointers as `bigint`) and may return an `HRESULT` (or a `Structure` / `Union` when declared as a struct-return slot).
   - Interface arguments (`COMPointer` / dynamic objects) are borrowed for the duration of the call and released afterwards — call `QueryInterface()` or `AddRef()` to retain them.
 - **Late binding (`IDispatch`)**: any `COMObject` implementing an interface derived from `IDispatch` exposes all declared interface members (with their DISPIDs and named parameter positions) plus public JavaScript members (excluding `_`-prefixed names). Set `static _com_default_member_` to answer `DISPID_VALUE`, implement `[Symbol.iterator]()` to answer `DISPID_NEWENUM` via `VariantEnumerator`, or override `_invoke_` / `_ids_of_names_` for custom dispatch. Interfaces loaded from a type library also answer `IDispatch::GetTypeInfo`.
 - **Lifetime**: native reference counting pins the `COMObject` in memory while `refCount > 0`. Override `_final_release_()` to run cleanup when the count drops to zero. Use `getLiveObjectCount()` to check for server leaks.
@@ -80,13 +80,41 @@ outer.undelegateInterface(ISomeInterface);
 outer.releaseAggregate();
 ```
 
-| Method                                       | Purpose                                                                                            |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `addressOf(iface?)`                          | Returns the native vtable pointer for `iface` (default: primary interface / `IUnknown`)            |
-| `setAggregateInner(inner, { own? })`         | Sets the non-delegating inner `IUnknown` used as fallback for `QueryInterface`                     |
-| `delegateInterface(iface, target, { own? })` | Forwards `QueryInterface` for `iface` directly to `target` (queried if needed)                     |
-| `undelegateInterface(iface)`                 | Removes a previously registered interface delegate (releasing it if owned)                         |
-| `releaseAggregate()`                         | Releases owned inner and delegate references (also called automatically when `refCount` reaches 0) |
+| Method                                       | Purpose                                                                                                                                                    |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `addressOf(iface?)`                          | Returns the native vtable pointer for `iface` (default: primary interface / `IUnknown`)                                                                    |
+| `setAggregateInner(inner, { own? })`         | Sets the non-delegating inner `IUnknown` used as fallback for `QueryInterface`                                                                             |
+| `enableFreeThreadedMarshaler()`              | Aggregates `CoCreateFreeThreadedMarshaler(this)` in a dedicated slot for `IMarshal` without creating refcount cycles (combinable with `setAggregateInner`) |
+| `delegateInterface(iface, target, { own? })` | Forwards `QueryInterface` for `iface` directly to `target` (queried if needed)                                                                             |
+| `undelegateInterface(iface)`                 | Removes a previously registered interface delegate (releasing it if owned)                                                                                 |
+| `releaseAggregate()`                         | Releases owned inner, FTM and delegate references (also called automatically when `refCount` reaches 0)                                                    |
+
+### Agile objects and weak references
+
+Include `IAgileObject` and/or `IWeakReferenceSource` in `_com_interfaces_` when implementing modern COM / WinRT server objects:
+
+```typescript
+import { IAgileObject, IUnknown, IWeakReferenceSource, resolveWeakReference } from "@node-ctypes/comtypes";
+import { COMObject } from "@node-ctypes/comtypes/server";
+
+class AgileService extends COMObject {
+  static _com_interfaces_ = [IUnknown, IWeakReferenceSource, IAgileObject];
+  static _threading_ = "free" as const;
+
+  constructor() {
+    super();
+    this.enableFreeThreadedMarshaler(); // answers IMarshal via the Windows FTM
+  }
+}
+
+const service = new AgileService();
+const strong = service.QueryInterface(IUnknown);
+using source = strong.QueryInterface(IWeakReferenceSource);
+using weak = await source.GetWeakReference(); // built-in WeakReference (IWeakReference + IAgileObject)
+using resolved = weak ? resolveWeakReference(weak, IUnknown) : null; // non-null while service.refCount > 0
+```
+
+`COMObject.GetWeakReference()` returns a lazily cached `WeakReference` (`IWeakReference` + `IAgileObject`). Once the target object's native `refCount` drops to zero, `Resolve` returns `S_OK` with `null` without resurrecting the target.
 
 ## Errors in server implementations
 

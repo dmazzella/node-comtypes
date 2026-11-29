@@ -1,4 +1,4 @@
-export { COMObject, VariantEnumerator, ConnectionPoint, ClassFactory, getLiveObjectCount, queryObject } from "./comobject.ts";
+export { COMObject, VariantEnumerator, ConnectionPoint, WeakReference, ClassFactory, getLiveObjectCount, queryObject } from "./comobject.ts";
 export type { Threading } from "./comobject.ts";
 export { DispatchError, ReturnHRESULT, defaultIdsOfNames, defaultInvoke } from "./automation.ts";
 export type { InvokeArguments } from "./automation.ts";

@@ -1,5 +1,6 @@
 export { IUnknown, IID_IUnknown } from "./unknown.ts";
-export { IErrorInfo, ICreateErrorInfo, ISupportErrorInfo } from "./errorinfo.ts";
+export { IAgileObject, IWeakReference, IWeakReferenceSource, IMarshal, resolveWeakReference } from "./agile.ts";
+export { IErrorInfo, ICreateErrorInfo, ISupportErrorInfo, IRestrictedErrorInfo } from "./errorinfo.ts";
 export {
   IPersist,
   IPersistFile,

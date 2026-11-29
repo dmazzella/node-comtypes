@@ -228,7 +228,7 @@ describe("VARIANT scalar conversions", () => {
 });
 
 describe("structure views", () => {
-  it("VARIANT and GUID wrap Buffers, as node-ctypes views do", () => {
+  it("VARIANT wraps Buffers; GUID copies them and from_buffer views them", () => {
     const backing = Buffer.alloc(VARIANT_SIZE);
     new VARIANT(-42)._buffer.copy(backing);
     const view = VARIANT.from_address(ctypes.addressof(backing));
@@ -239,9 +239,12 @@ describe("structure views", () => {
     assert.equal(new VARIANT(backing).value, 7.5);
     // VARIANT.from(Buffer) creates a SAFEARRAY (oleaut32, Windows only): tests/src/variant.test.ts.
     const bytes = Buffer.alloc(16);
-    const guid = new GUID(bytes);
+    const guid = GUID.from_buffer(bytes);
     guid.Data1 = 0x12345678;
     assert.equal(bytes.readUInt32LE(0), 0x12345678);
+    const copy = new GUID(bytes);
+    copy.Data1 = 1;
+    assert.equal(bytes.readUInt32LE(0), 0x12345678, "new GUID(bytes) copies");
     assert.equal(new GUID(new Uint8Array(bytes)).Data1, 0x12345678);
   });
 });

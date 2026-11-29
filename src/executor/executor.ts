@@ -8,12 +8,13 @@ import { COINIT_MULTITHREADED } from "../constants.ts";
 import type { COMErrorDetails } from "../errors.ts";
 import { GUID } from "../guid.ts";
 import type { GUIDLike } from "../guid.ts";
-import { IID_ISupportErrorInfo } from "../low-level/iids.ts";
+import { IID_IRestrictedErrorInfo, IID_ISupportErrorInfo } from "../low-level/iids.ts";
 import { ole32, oleaut32, takeBSTR } from "../low-level/native.ts";
 import { functionCache, PointerArgAt, QueryInterfaceAt, RefCountAt, vtableEntry } from "../low-level/vtable.ts";
 import type { Operation } from "./operations.ts";
 
-const { c_uint32, c_void_p } = ctypes;
+const { c_int32, c_uint32, c_void_p } = ctypes;
+const RestrictedDetailsAt = functionCache(() => ctypes.WINFUNCTYPE(c_int32, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p));
 
 /** Counters of the COM executor (`stats()`). */
 export interface ExecutorStats {
@@ -225,13 +226,52 @@ async function readErrorObject(target: ctypes.Executor, errorObject: bigint): Pr
   };
 }
 
-async function errorDetails(target: ctypes.Executor, errorObject: Promise<bigint | null>, errorInfo: NonNullable<NativeCall["errorInfo"]>): Promise<COMErrorDetails | null> {
+/** Read an `IRestrictedErrorInfo` object on the executor thread when its HRESULT matches `failedHr`. */
+async function readRestrictedErrorObject(target: ctypes.Executor, errorObject: bigint, failedHr: number): Promise<COMErrorDetails | null> {
+  const out = new c_void_p();
+  const qhr = await QueryInterfaceAt(vtableEntry(errorObject, 0)).callOn(target, errorObject, IID_IRestrictedErrorInfo._buffer, ctypes.byref(out));
+  if (qhr < 0 || !out.value) return null;
+  const restricted = out.value;
+  try {
+    const desc = new c_void_p();
+    const err = new c_int32();
+    const restrictedDesc = new c_void_p();
+    const capabilitySid = new c_void_p();
+    const ref = new c_void_p();
+    const [hr, refHr] = await Promise.all([
+      RestrictedDetailsAt(vtableEntry(restricted, 3)).callOn(target, restricted, ctypes.byref(desc), ctypes.byref(err), ctypes.byref(restrictedDesc), ctypes.byref(capabilitySid)),
+      PointerArgAt(vtableEntry(restricted, 4)).callOn(target, restricted, ctypes.byref(ref)),
+    ]);
+    const descriptionText = hr >= 0 ? takeBSTR(desc.value) : null;
+    const restrictedText = hr >= 0 ? takeBSTR(restrictedDesc.value) : null;
+    const capabilityText = hr >= 0 ? takeBSTR(capabilitySid.value) : null;
+    const referenceText = refHr >= 0 ? takeBSTR(ref.value) : null;
+    if (hr < 0 || err.value !== failedHr) return null;
+    const trimmedRestricted = restrictedText?.trim() || null;
+    const trimmedDescription = descriptionText?.trim() || null;
+    return {
+      guid: null,
+      source: null,
+      description: trimmedRestricted ?? trimmedDescription,
+      helpFile: null,
+      helpContext: 0,
+      restrictedDescription: trimmedRestricted,
+      capabilitySid: capabilityText?.trim() || null,
+      reference: referenceText?.trim() || null,
+    };
+  } finally {
+    release(target, restricted);
+  }
+}
+
+async function errorDetails(target: ctypes.Executor, errorObject: Promise<bigint | null>, errorInfo: NonNullable<NativeCall["errorInfo"]>, failedHr: number): Promise<COMErrorDetails | null> {
   const taken = await errorObject;
   if (!taken) return null;
   try {
-    // As Python comtypes: only for an object that declares support for the interface.
-    if (!(await supportsErrorInfo(target, errorInfo.object, new GUID(errorInfo.iid)))) return null;
-    return await readErrorObject(target, taken);
+    // Classic COM: check ISupportErrorInfo first, as Python comtypes.
+    if (await supportsErrorInfo(target, errorInfo.object, new GUID(errorInfo.iid))) return await readErrorObject(target, taken);
+    // WinRT / modern COM fallback: IRestrictedErrorInfo (stored in the same thread error slot).
+    return await readRestrictedErrorObject(target, taken, failedHr);
   } catch {
     return null;
   } finally {
@@ -271,6 +311,6 @@ export function executorCall(call: NativeCall, options: CallOptions = {}): Promi
   const { errorInfo } = call;
   return pending.then((value) => {
     if (!(typeof value === "number" && value < 0) || !errorInfo || lastJob(target) !== job) return { value, details: null };
-    return errorDetails(target, takeErrorObject(target), errorInfo).then((details) => ({ value, details }));
+    return errorDetails(target, takeErrorObject(target), errorInfo, value).then((details) => ({ value, details }));
   });
 }

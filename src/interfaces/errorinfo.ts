@@ -39,3 +39,14 @@ export const ISupportErrorInfo = COMInterface({
   extends: IUnknown,
   methods: [COMMETHOD([], HRESULT, "InterfaceSupportsErrorInfo", [["in"], REFIID, "riid"])],
 });
+
+/** WinRT / modern COM restricted error object (`GetRestrictedErrorInfo` / `RoOriginateErrorW`). */
+export const IRestrictedErrorInfo = COMInterface({
+  name: "IRestrictedErrorInfo",
+  iid: "{82BA7092-4C88-427D-A7BC-16DD93FEB67E}",
+  extends: IUnknown,
+  methods: [
+    COMMETHOD([], HRESULT, "GetErrorDetails", [["out"], BSTR, "description"], [["out"], ctypes.c_int32, "error"], [["out"], BSTR, "restrictedDescription"], [["out"], BSTR, "capabilitySid"]),
+    COMMETHOD([], HRESULT, "GetReference", [["out"], BSTR, "reference"]),
+  ],
+});

@@ -35,16 +35,25 @@ export function readGuidString(address: bigint): string {
   return `{${d1}-${d2}-${d3}-${tail.slice(0, 4)}-${tail.slice(4)}}`.toUpperCase();
 }
 
+const MAX_FUNCTION_CACHE = 4096;
+
 /**
  * Bind function pointers of one prototype, cached by address: binding costs
  * far more than calling, and vtables are shared by all objects of a class.
+ * Bounded to prevent unbounded growth in long-running processes with dynamic DLLs.
  */
 export function functionCache<TRet extends ctypes.FFIType | null, const TArgs extends readonly ctypes.FFIType[]>(prototype: () => ctypes.FuncPtrFactory<TRet, TArgs>): (address: bigint) => ctypes.TypedFFIFunction<TArgs, TRet> {
   let factory: ctypes.FuncPtrFactory<TRet, TArgs> | null = null;
   const cache = new Map<bigint, ctypes.TypedFFIFunction<TArgs, TRet>>();
   return (address) => {
     let fn = cache.get(address);
-    if (!fn) cache.set(address, (fn = (factory ??= prototype())(address)));
+    if (!fn) {
+      if (cache.size >= MAX_FUNCTION_CACHE) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      cache.set(address, (fn = (factory ??= prototype())(address)));
+    }
     return fn;
   };
 }

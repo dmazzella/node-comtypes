@@ -10,7 +10,7 @@ const GUID_PATTERN = /^\{?([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4}
  * ```ts
  * new GUID("{00000000-0000-0000-C000-000000000046}");
  * new GUID();          // GUID_NULL
- * new GUID(buffer);    // view of 16 bytes (other Uint8Arrays are copied)
+ * new GUID(buffer);    // copy of 16 bytes (GUID.from_buffer(buffer) for a view)
  * ```
  */
 export class GUID extends ctypes.Structure {
@@ -26,12 +26,7 @@ export class GUID extends ctypes.Structure {
   declare Data4: ctypes.ArrayInstance<typeof ctypes.c_uint8>;
 
   constructor(init?: string | Uint8Array | GUID) {
-    // A Buffer is wrapped (node-ctypes views: from_address, nested fields); other inputs are copied.
-    if (Buffer.isBuffer(init)) {
-      if (init.length !== 16) throw new TypeError("GUID requires a GUID string, another GUID or exactly 16 bytes");
-      super(init);
-      return;
-    }
+    // Bytes (Buffers included) are copied, as CPython's GUID(bytes) would not wrap them: use GUID.from_buffer for a view.
     super();
     if (init === undefined) return;
     if (typeof init === "string") {

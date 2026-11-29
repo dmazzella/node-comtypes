@@ -5,6 +5,17 @@ const { c_int32, c_uint16, c_uint32, c_void_p, c_wchar_p, c_size_t } = ctypes;
 export const POINTER_SIZE = ctypes.sizeof(c_void_p);
 export const isWindows = process.platform === "win32";
 
+/** Whether `type` is a `node-ctypes` `Structure` or `Union` class. */
+export function isAggregateClass(type: unknown): type is new (...args: any[]) => ctypes.CDataAggregate {
+  return typeof type === "function" && (type.prototype instanceof ctypes.Structure || type.prototype instanceof ctypes.Union);
+}
+
+/** Whether `type` is a `node-ctypes` `POINTER(T)` class/definition. */
+export function isPointerType(type: unknown): type is ctypes.PointerTypeDef {
+  // POINTER(T) is a class (as in CPython); _pointerTo is undefined on other types.
+  return (typeof type === "function" || (typeof type === "object" && type !== null)) && (type as { _pointerTo?: unknown })._pointerTo !== undefined;
+}
+
 // HRESULT-returning functions are bound with `c_int32` (not `HRESULT`): the
 // raw value is returned and checked by the caller, which builds a COMError.
 function bindOle32(library: ctypes.WinDLL) {
@@ -29,6 +40,15 @@ function bindOle32(library: ctypes.WinDLL) {
     CoWaitForMultipleHandles: library.func("CoWaitForMultipleHandles", c_int32, [c_uint32, c_uint32, c_uint32, c_void_p, c_void_p]),
     CoRegisterClassObject: library.func("CoRegisterClassObject", c_int32, [c_void_p, c_void_p, c_uint32, c_uint32, c_void_p]),
     CoRevokeClassObject: library.func("CoRevokeClassObject", c_int32, [c_uint32]),
+    CoCreateFreeThreadedMarshaler: library.func("CoCreateFreeThreadedMarshaler", c_int32, [c_void_p, c_void_p]),
+  };
+}
+
+function bindCombase(library: ctypes.WinDLL) {
+  return {
+    GetRestrictedErrorInfo: library.func("GetRestrictedErrorInfo", c_int32, [c_void_p]),
+    SetRestrictedErrorInfo: library.func("SetRestrictedErrorInfo", c_int32, [c_void_p]),
+    RoOriginateErrorW: library.func("RoOriginateErrorW", c_int32, [c_int32, c_uint32, c_wchar_p]),
   };
 }
 
@@ -72,9 +92,12 @@ function bindOleAut32(library: ctypes.WinDLL) {
 
 export type Ole32 = ReturnType<typeof bindOle32>;
 export type OleAut32 = ReturnType<typeof bindOleAut32>;
+export type Combase = ReturnType<typeof bindCombase>;
 
 let ole32Functions: Ole32 | null = null;
 let oleaut32Functions: OleAut32 | null = null;
+let combaseFunctions: Combase | null = null;
+let combaseUnavailable = false;
 
 function requireWindows(): void {
   if (!isWindows) throw new Error(`COM is only available on Windows (current platform: ${process.platform})`);
@@ -90,6 +113,18 @@ export function ole32(): Ole32 {
 export function oleaut32(): OleAut32 {
   requireWindows();
   return (oleaut32Functions ??= bindOleAut32(new ctypes.WinDLL("oleaut32.dll")));
+}
+
+/** combase.dll functions (WinRT / restricted error info), loaded on first use; `null` if unavailable. */
+export function combase(): Combase | null {
+  if (!isWindows || combaseUnavailable) return null;
+  if (combaseFunctions) return combaseFunctions;
+  try {
+    return (combaseFunctions = bindCombase(new ctypes.WinDLL("combase.dll")));
+  } catch {
+    combaseUnavailable = true;
+    return null;
+  }
 }
 
 /** Allocate a BSTR (embedded NULs preserved). Free it with `SysFreeString`. */
