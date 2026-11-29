@@ -98,7 +98,7 @@ async function bind(path: string): Promise<DispatchObject> {
 function preferences(entries: readonly (readonly [number, number | boolean])[]): Buffer {
   const buffer = Buffer.alloc(SEARCHPREF_SIZE * entries.length);
   entries.forEach(([preference, value], index) => {
-    const info = new Ads.ads_searchpref_info(buffer.subarray(index * SEARCHPREF_SIZE, (index + 1) * SEARCHPREF_SIZE));
+    const info = Ads.ads_searchpref_info.from_buffer(buffer.subarray(index * SEARCHPREF_SIZE, (index + 1) * SEARCHPREF_SIZE));
     info.dwSearchPref = preference;
     info.vValue.dwType = typeof value === "boolean" ? AdsType.ADSTYPE_BOOLEAN : AdsType.ADSTYPE_INTEGER;
     info.vValue[UNION].Integer = Number(value);
@@ -176,7 +176,7 @@ function readColumn(column: any, attribute: string): unknown[] {
   const raw = readMemory(BigInt(column.pADsValues), count * ADSVALUE_SIZE);
   const values: unknown[] = [];
   for (let index = 0; index < count; index++) {
-    const value = new Ads._adsvalue(raw.subarray(index * ADSVALUE_SIZE, (index + 1) * ADSVALUE_SIZE));
+    const value = Ads._adsvalue.from_buffer(raw.subarray(index * ADSVALUE_SIZE, (index + 1) * ADSVALUE_SIZE));
     const converted = convert(column.dwADsType, value[UNION], attribute);
     if (converted !== undefined) values.push(converted);
   }
