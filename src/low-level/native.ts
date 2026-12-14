@@ -158,7 +158,7 @@ export function takeBSTR(bstr: bigint | null): string | null {
  * Pointers inside still refer to native memory.
  */
 export function copyStruct<T>(type: new (...args: any[]) => T, address: bigint): T {
-  const bytes = Buffer.allocUnsafe(ctypes.sizeof(type as unknown as ctypes.FFIType));
+  const bytes = Buffer.allocUnsafe(ctypes.sizeof(type as unknown as ctypes.StructureClass));
   ctypes.memmove(bytes, address, bytes.length);
   return (type as unknown as { from_buffer(source: Buffer): T }).from_buffer(bytes);
 }

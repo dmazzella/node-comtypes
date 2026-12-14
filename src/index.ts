@@ -92,4 +92,4 @@ export { marshalInterface, unmarshalInterface, unmarshalDispatch, releaseMarshal
 export type { MarshaledInterface } from "./threads.ts";
 export type { MessagePump, StartMessagePumpOptions } from "./pump.ts";
 
-export const version = "0.4.0";
+export const version = "0.4.1";

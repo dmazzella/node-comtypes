@@ -5,6 +5,17 @@ All notable changes to `@node-ctypes/comtypes` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-14
+
+### Changed
+
+- Updated `node-ctypes` dependency to `^2.18.2`.
+
+### Fixed
+
+- Narrowed `copyStruct` cast to `ctypes.StructureClass` to match `ctypes.sizeof` typings in `node-ctypes` 2.18.
+- Updated the `active-directory` example to use `Structure.from_buffer` for `node-ctypes` 2.16+ compatibility.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added
