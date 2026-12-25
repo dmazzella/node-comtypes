@@ -8,6 +8,7 @@ import type { ComParamType, ParamInfo, ParamKind } from "../commethod.ts";
 import { GUID } from "../guid.ts";
 import { HRESULT } from "../interface.ts";
 import type { InterfaceDef, MethodSpec } from "../interface.ts";
+import { COMPointer } from "../pointer.ts";
 import { buildModule, builtinInterfaceDefs } from "./build.ts";
 import type { TypeLibModule } from "./build.ts";
 import type { CoClass } from "./coclass.ts";
@@ -74,7 +75,7 @@ class Writer {
     if (NUMBER_TYPES.has(type)) return "number";
     if (BIGINT_TYPES.has(type)) return direction === "in" ? "number | bigint" : "bigint";
     if (type === ctypes.wintypes.VARIANT_BOOL) return direction === "in" ? "boolean | number" : "boolean";
-    if (type === ctypes.c_char_p) return direction === "in" ? "string | Buffer | null" : "string | null";
+    if (type === ctypes.c_char_p) return direction === "in" ? "string | Uint8Array | null" : "string | null";
     if (type === ctypes.c_wchar_p) return "string | null";
     if (type === ctypes.c_void_p) return direction === "in" ? "unknown" : "bigint | null";
     return "unknown";
@@ -165,48 +166,165 @@ class Writer {
     return params ? `(${this.parameters(params, self)}): ${returned}` : `(...args: unknown[]): ${returned}`;
   }
 
-  /** Members as installed on pointers (`synchronous`: on the `sync()` views). */
-  interfaceBody(definition: InterfaceDef<any>, synchronous: boolean): string[] {
-    const ownDisp = definition.dispMethods.slice(definition.base?.dispMethods.length ?? 0);
-    const members = [...definition.methods, ...ownDisp];
-    const lines: string[] = [];
-    const memberNames = new Set<string>();
-    for (const spec of members) {
-      memberNames.add(spec.name);
-      lines.push(`  ${key(spec.name)}${this.signature(spec, definition, synchronous)};`);
-      if (spec.dispatch && spec.kind === "propget" && spec.writable) {
-        memberNames.add(`_set_${spec.property}`);
-        lines.push(`  ${key(`_set_${spec.property}`)}(value: ${this.valueType((spec as MethodSpec & { readonly valueType: ComParamType }).valueType, "in", definition)}): undefined;`);
+  /** Emit declaration lines for a single property group (`special === true` when asymmetric `get`/`set` or write-only `set`). */
+  propertyLines(
+    property: string,
+    group: { get?: MethodSpec; put?: MethodSpec; putref?: MethodSpec; writable?: boolean },
+    definition: InterfaceDef<any>,
+  ): { readonly lines: string[]; readonly special: boolean } {
+    const setterValueType = (setter: MethodSpec): string => {
+      if (setter.dispatch && setter.kind === "propget") {
+        return this.valueType((setter as MethodSpec & { readonly valueType: ComParamType }).valueType, "in", definition);
       }
+      const params = (setter as MethodSpec & { readonly params?: readonly ParamInfo[] }).params ?? [];
+      const value = params.filter((param) => param.input).at(-1);
+      return value ? this.valueType(value.type, "in", definition) : "unknown";
+    };
+    const { get, put, putref, writable } = group;
+    if (get && (get.requiredArguments ?? 0) > 0) {
+      return { lines: [`  ${key(property)}${this.signature(get, definition)};`], special: false };
     }
-    // Properties, as installed at runtime (see PropertiesOf).
-    const groups = new Map<string, { get?: MethodSpec; put?: MethodSpec; writable?: boolean }>();
-    for (const spec of members) {
+    if (get) {
+      const getType = this.result(get, definition);
+      if (!writable) return { lines: [`  readonly ${key(property)}: ${getType};`], special: false };
+      const putTypes = new Set<string>();
+      if (get.dispatch && get.writable) putTypes.add(setterValueType(get));
+      if (put) putTypes.add(setterValueType(put));
+      if (putref) putTypes.add(setterValueType(putref));
+      const putType = putTypes.size ? [...putTypes].join(" | ") : getType;
+      if (putType === getType) return { lines: [`  ${key(property)}: ${getType};`], special: false };
+      return {
+        lines: [`  get ${key(property)}(): ${getType};`, `  set ${key(property)}(value: ${putType});`],
+        special: true,
+      };
+    }
+    const setters = [put, putref].filter((s): s is MethodSpec => s !== undefined);
+    if (setters.length) {
+      const putType = [...new Set(setters.map(setterValueType))].join(" | ");
+      return { lines: [`  set ${key(property)}(value: ${putType});`], special: true };
+    }
+    return { lines: [], special: false };
+  }
+
+  /** Collect property accessor groups in inheritance order. */
+  collectPropertyGroups(specs: readonly MethodSpec[]): Map<string, { get?: MethodSpec; put?: MethodSpec; putref?: MethodSpec; writable?: boolean }> {
+    const groups = new Map<string, { get?: MethodSpec; put?: MethodSpec; putref?: MethodSpec; writable?: boolean }>();
+    for (const spec of specs) {
       if (spec.kind === "method") continue;
-      const group = groups.get(spec.property) ?? {};
+      let group = groups.get(spec.property);
+      if (!group) groups.set(spec.property, (group = {}));
       if (spec.kind === "propget") {
         group.get = spec;
         if (spec.writable) group.writable = true;
       } else if ((spec.inputArguments ?? 0) >= 1 && (spec.requiredArguments ?? 0) <= 1) {
-        group.put ??= spec;
+        if (spec.kind === "propputref") group.putref = spec;
+        else group.put = spec;
         group.writable = true;
       }
-      groups.set(spec.property, group);
     }
-    for (const [property, { get, put, writable }] of groups) {
-      if (memberNames.has(property)) continue;
-      if (get && (get.requiredArguments ?? 0) > 0) {
-        lines.push(`  ${key(property)}${this.signature(get, definition)};`);
-      } else if (get) {
-        lines.push(`  ${writable ? "" : "readonly "}${key(property)}: ${this.result(get, definition)};`);
-      } else if (put) {
-        const params = (put as MethodSpec & { readonly params?: readonly ParamInfo[] }).params ?? [];
-        const value = params.filter((param) => param.input).at(-1);
-        lines.push(`  ${key(property)}: ${value ? this.valueType(value.type, "in", definition) : "unknown"};`);
+    return groups;
+  }
+
+  /** Build base expressions and async/sync member declarations for `definition`, preserving `get`/`set` and write-only variance across inheritance. */
+  interfaceDeclaration(definition: InterfaceDef<any>): {
+    readonly base: string;
+    readonly syncBase: string;
+    readonly asyncLines: string[];
+    readonly syncLines: string[];
+  } {
+    const ownDisp = definition.dispMethods.slice(definition.base?.dispMethods.length ?? 0);
+    const members = [...definition.methods, ...ownDisp];
+    const inheritedSpecs = definition.base ? [...definition.base.allMethods, ...definition.base.dispMethods] : [];
+    const inheritedGroups = this.collectPropertyGroups(inheritedSpecs);
+
+    const asyncLines: string[] = [];
+    const syncLines: string[] = [];
+    const memberNames = new Set<string>();
+    for (const spec of members) {
+      if (spec.name in COMPointer.prototype) continue;
+      memberNames.add(spec.name);
+      asyncLines.push(`  ${key(spec.name)}${this.signature(spec, definition, false)};`);
+      syncLines.push(`  ${key(spec.name)}${this.signature(spec, definition, true)};`);
+      if (spec.dispatch && spec.kind === "propget" && spec.writable && !(`_set_${spec.property}` in COMPointer.prototype)) {
+        const setName = `_set_${spec.property}`;
+        memberNames.add(setName);
+        const setLine = `  ${key(setName)}(value: ${this.valueType((spec as MethodSpec & { readonly valueType: ComParamType }).valueType, "in", definition)}): undefined;`;
+        asyncLines.push(setLine);
+        syncLines.push(setLine);
       }
+    }
+
+    const touchedProps = new Set<string>();
+    for (const spec of members) {
+      if (spec.kind !== "method") touchedProps.add(spec.property);
+    }
+    const groups = new Map<string, { get?: MethodSpec; put?: MethodSpec; putref?: MethodSpec; writable?: boolean }>();
+    for (const prop of touchedProps) {
+      const baseGroup = inheritedGroups.get(prop);
+      if (baseGroup) groups.set(prop, { ...baseGroup });
+    }
+    for (const spec of members) {
+      if (spec.kind === "method") continue;
+      let group = groups.get(spec.property);
+      if (!group) groups.set(spec.property, (group = {}));
+      if (spec.kind === "propget") {
+        group.get = spec;
+        if (spec.writable) group.writable = true;
+      } else if ((spec.inputArguments ?? 0) >= 1 && (spec.requiredArguments ?? 0) <= 1) {
+        if (spec.kind === "propputref") group.putref = spec;
+        else group.put = spec;
+        group.writable = true;
+      }
+    }
+
+    const propLines: string[] = [];
+    for (const [property, group] of groups) {
+      if (memberNames.has(property) || property in COMPointer.prototype) continue;
+      const rendered = this.propertyLines(property, group, definition);
+      propLines.push(...rendered.lines);
       memberNames.add(property);
     }
-    return lines;
+
+    const baseNames = new Set<string>();
+    for (const spec of inheritedSpecs) {
+      if (!(spec.name in COMPointer.prototype)) baseNames.add(spec.name);
+      if (spec.dispatch && spec.kind === "propget" && spec.writable && !(`_set_${spec.property}` in COMPointer.prototype)) {
+        baseNames.add(`_set_${spec.property}`);
+      }
+      if (spec.kind !== "method" && !(spec.property in COMPointer.prototype)) baseNames.add(spec.property);
+    }
+
+    const shadowed = [...memberNames].filter((member) => baseNames.has(member));
+    if (shadowed.length > 0 && definition.base) {
+      // `Omit<Base, ...>` flattens asymmetric `get`/`set` and write-only `set` properties on `Base`;
+      // omit and re-emit any non-shadowed inherited special properties directly on the derived interface.
+      for (const [property, baseGroup] of inheritedGroups) {
+        if (memberNames.has(property) || baseNames.has(property) === false || property in COMPointer.prototype) continue;
+        // Skip if an inherited method already has the same name as `property`.
+        if (inheritedSpecs.some((s) => s.name === property)) continue;
+        const rendered = this.propertyLines(property, baseGroup, definition);
+        if (rendered.special) {
+          shadowed.push(property);
+          propLines.push(...rendered.lines);
+        }
+      }
+    }
+
+    asyncLines.push(...propLines);
+    syncLines.push(...propLines);
+
+    const omitted = shadowed.map((member) => JSON.stringify(member)).join(" | ");
+    const base = definition.base
+      ? shadowed.length
+        ? `Omit<InterfaceMethods$<${this.interfaceType(definition.base)}>, ${omitted}>`
+        : `InterfaceMethods$<${this.interfaceType(definition.base)}>`
+      : "{}";
+    const syncBase = definition.base
+      ? shadowed.length
+        ? `Omit<SyncInterfaceMethods$<${this.interfaceType(definition.base)}>, ${omitted}>`
+        : `SyncInterfaceMethods$<${this.interfaceType(definition.base)}>`
+      : "{}";
+    return { base, syncBase, asyncLines, syncLines };
   }
 
   render(options: GenerateOptions): string {
@@ -251,7 +369,7 @@ class Writer {
             `export interface ${name}Fields {`,
             ...fields.map((field) => `  ${field};`),
             `}`,
-            `export const ${name} = module$[${JSON.stringify(type.name)}] as unknown as { new (init?: Partial<${name}Fields> | Buffer): ${name}; readonly size: number };`,
+            `export const ${name} = module$[${JSON.stringify(type.name)}] as unknown as { new (init?: Partial<${name}Fields> | Uint8Array): ${name}; readonly size: number };`,
             `export type ${name} = ctypes$.Structure & ${name}Fields;`,
             "",
           );
@@ -267,18 +385,15 @@ class Writer {
             body.push(`export const ${name} = module$[${JSON.stringify(type.name)}] as typeof ${this.use(builtin.name)};`, "");
             break;
           }
-          const own = [...new Set([...definition.methods, ...definition.dispMethods].map((spec) => [spec.name, spec.property]).flat())];
-          const omitted = own.length ? own.map((member) => JSON.stringify(member)).join(" | ") : "never";
-          const base = definition.base ? `Omit<InterfaceMethods$<${this.interfaceType(definition.base)}>, ${omitted}>` : "{}";
-          const syncBase = definition.base ? `Omit<SyncInterfaceMethods$<${this.interfaceType(definition.base)}>, ${omitted}>` : "{}";
+          const decl = this.interfaceDeclaration(definition);
           body.push(
             `/** ${type.doc ?? `${type.kind === "dispinterface" ? "Dispinterface" : "Interface"} ${type.name}`} (${definition.iid}) */`,
-            `export interface ${name}Methods extends ${base} {`,
-            ...this.interfaceBody(definition, false),
+            `export interface ${name}Methods extends ${decl.base} {`,
+            ...decl.asyncLines,
             `}`,
             `/** ${type.name} members on the \`sync()\` views: every method synchronous. */`,
-            `export interface ${name}SyncMethods extends ${syncBase} {`,
-            ...this.interfaceBody(definition, true),
+            `export interface ${name}SyncMethods extends ${decl.syncBase} {`,
+            ...decl.syncLines,
             `}`,
             `export const ${name} = module$[${JSON.stringify(type.name)}] as InterfaceDef$<${name}Methods, ${name}SyncMethods>;`,
             "",

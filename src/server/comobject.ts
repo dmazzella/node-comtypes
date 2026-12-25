@@ -2,13 +2,13 @@ import * as ctypes from "node-ctypes";
 import { getIDsOfNames, invoke } from "../automation/dispatch.ts";
 import { DISPATCH_METHOD } from "../automation/constants.ts";
 import type { BorrowedReference } from "../automation/variant.ts";
-import { VARIANT_SIZE, comReference, writeVariant } from "../automation/variant.ts";
+import { VARIANT_SIZE, clearVariant, comReference, writeVariant } from "../automation/variant.ts";
 import { classifyParamType } from "../commethod.ts";
 import type { ParamInfo, ParamKind } from "../commethod.ts";
 import { checkHRESULT, COMError } from "../errors.ts";
 import { GUID, toGUID } from "../guid.ts";
 import type { GUIDLike } from "../guid.ts";
-import { DISP_E_BADINDEX, TYPE_E_ELEMENTNOTFOUND, CLASS_E_NOAGGREGATION, CONNECT_E_CANNOTCONNECT, CONNECT_E_NOCONNECTION, E_FAIL, E_NOINTERFACE, E_NOTIMPL, E_POINTER, E_UNEXPECTED, S_FALSE, S_OK } from "../hresult.ts";
+import { DISP_E_BADINDEX, TYPE_E_ELEMENTNOTFOUND, CLASS_E_NOAGGREGATION, CONNECT_E_CANNOTCONNECT, CONNECT_E_NOCONNECTION, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, E_UNEXPECTED, S_FALSE, S_OK } from "../hresult.ts";
 import { derivesFrom } from "../interface.ts";
 import type { InterfaceDef, InterfacePointer, MethodSpec } from "../interface.ts";
 import { IAgileObject, IWeakReference } from "../interfaces/agile.ts";
@@ -19,7 +19,7 @@ import { ISupportErrorInfo } from "../interfaces/errorinfo.ts";
 import { IUnknown } from "../interfaces/unknown.ts";
 import { IID_IMarshal } from "../low-level/iids.ts";
 import { isAggregateClass, ole32, POINTER_SIZE, writeMemory } from "../low-level/native.ts";
-import { QueryInterfaceAt, rawAddRef, rawQueryInterface, rawRelease, readGuidString, vtableEntry } from "../low-level/vtable.ts";
+import { QueryInterfaceAt, functionCache, rawAddRef, rawQueryInterface, rawRelease, readGuidString, vtableEntry } from "../low-level/vtable.ts";
 import { COMPointer, setLocalThreading, sync } from "../pointer.ts";
 import { onApartmentTeardown } from "../tracking.ts";
 import { ReturnHRESULT, dispatchGetIDsOfNames, dispatchInvoke, defaultIdsOfNames, defaultInvoke } from "./automation.ts";
@@ -29,7 +29,7 @@ import { typeLibLocationOf } from "../typelib/coclass.ts";
 import type { TypeLibLocation } from "../typelib/coclass.ts";
 import { loadTypeLib } from "../typelib/load.ts";
 import { ITypeInfo, ITypeLib } from "../interfaces/typeinfo.ts";
-import { callbackArgtype, decodeIndirect, decodeInput, encodeOutput, resetOutput, structureBytes } from "./marshal.ts";
+import { callbackArgtype, callbackRestype, decodeIndirect, decodeInput, encodeOutput, resetOutput, structureBytes } from "./marshal.ts";
 
 const IID_IMARSHAL_KEY = IID_IMarshal.toString();
 
@@ -134,7 +134,7 @@ function vtableFor(iface: InterfaceDef<any>, threading: Threading): bigint {
   if (!vtable) {
     const callbacks = iface.allMethods.map((spec, slot) => {
       const structReturn = slot > 2 && spec.restype !== ctypes.HRESULT && isAggregateClass(spec.restype) ? spec.restype : null;
-      const restype = slot === 1 || slot === 2 ? ctypes.c_uint32 : spec.restype === ctypes.HRESULT ? ctypes.c_int32 : structReturn ? ctypes.c_void_p : spec.restype;
+      const restype = slot === 1 || slot === 2 ? ctypes.c_uint32 : spec.restype === ctypes.HRESULT ? ctypes.c_int32 : structReturn ? ctypes.c_void_p : callbackRestype(spec.restype);
       const argtypes = structReturn ? [ctypes.c_void_p, ctypes.c_void_p, ...spec.argtypes.map(callbackArgtype)] : [ctypes.c_void_p, ...spec.argtypes.map(callbackArgtype)];
       const handler = (self: bigint | null, ...args: unknown[]) => dispatchSlot(self, iface, slot, args);
       if (threading === "free") return ctypes.threadSafeCallback(handler as never, restype as never, argtypes, "stdcall").unref();
@@ -150,6 +150,41 @@ function vtableFor(iface: InterfaceDef<any>, threading: Threading): bigint {
 // ── implementations ───────────────────────────────────────────────────
 
 type ServerSpec = MethodSpec & { readonly params?: readonly ParamInfo[] };
+
+const forwardInvokers = new WeakMap<InterfaceDef<any>, Map<number, (address: bigint) => Callable>>();
+
+function forwardInvokerFor(declaring: InterfaceDef<any>, slot: number, spec: ServerSpec, structReturn: ctypes.StructureClass | null): (address: bigint) => Callable {
+  let bySlot = forwardInvokers.get(declaring);
+  if (!bySlot) forwardInvokers.set(declaring, (bySlot = new Map()));
+  let invoker = bySlot.get(slot);
+  if (!invoker) {
+    const restype =
+      spec.restype === ctypes.HRESULT ? ctypes.c_int32 : structReturn ? ctypes.c_void_p : spec.restype === null ? null : callbackArgtype(spec.restype);
+    const argtypes = structReturn ? [ctypes.c_void_p, ctypes.c_void_p, ...spec.argtypes.map(callbackArgtype)] : [ctypes.c_void_p, ...spec.argtypes.map(callbackArgtype)];
+    invoker = functionCache(() => ctypes.WINFUNCTYPE(restype, ...argtypes)) as (address: bigint) => Callable;
+    bySlot.set(slot, invoker);
+  }
+  return invoker;
+}
+
+function decodeRawStdArgs(argtypes: readonly ctypes.FFIType[], args: readonly unknown[]): unknown[] {
+  let decoded: unknown[] | null = null;
+  for (let i = 0; i < argtypes.length; i++) {
+    const t = argtypes[i];
+    const raw = args[i];
+    if (t === ctypes.c_wchar_p) {
+      decoded ??= [...args];
+      decoded[i] = raw ? ctypes.wstring_at(raw as bigint) : null;
+    } else if (t === ctypes.c_char_p) {
+      decoded ??= [...args];
+      decoded[i] = raw ? new ctypes.c_char_p(raw as bigint).value : null;
+    } else if (typeof t === "function" && (t as { _isFuncPtr?: boolean })._isFuncPtr === true) {
+      decoded ??= [...args];
+      decoded[i] = raw ? (t as unknown as (addr: bigint) => unknown)(raw as bigint) : null;
+    }
+  }
+  return decoded ?? (args as unknown[]);
+}
 
 const paramKinds = new WeakMap<MethodSpec, readonly ParamKind[]>();
 
@@ -416,6 +451,34 @@ export class COMObject {
     return E_NOINTERFACE;
   }
 
+  #withStabilizedRef<T>(run: () => T): T {
+    if (this.#state.references > 0) return run();
+    this.#state.references = 1;
+    try {
+      return run();
+    } finally {
+      if (--this.#state.references > 0) alive.add(this);
+      else alive.delete(this);
+    }
+  }
+
+  #forwardToInner(declaring: InterfaceDef<any>, slot: number, spec: ServerSpec, structReturn: ctypes.StructureClass | null, args: unknown[]): { readonly handled: true; readonly result: unknown } | null {
+    const inner = this.#state.inner;
+    if (!inner || this.#state.addresses.includes(inner.address)) return null;
+    return this.#withStabilizedRef(() => {
+      const [hr, innerPtr] = rawQueryInterface(inner.address, declaring.iid);
+      if (hr < 0 || !innerPtr) return null;
+      try {
+        if (this.#state.addresses.includes(innerPtr)) return null;
+        const entry = vtableEntry(innerPtr, slot);
+        const fn = forwardInvokerFor(declaring, slot, spec, structReturn)(entry);
+        return { handled: true, result: fn(innerPtr, ...args) };
+      } finally {
+        rawRelease(innerPtr);
+      }
+    });
+  }
+
   #call(iface: InterfaceDef<any>, slot: number, args: unknown[]): unknown {
     const spec = iface.allMethods[slot] as ServerSpec;
     const declaring = declaringInterface(iface, slot);
@@ -428,10 +491,12 @@ export class COMObject {
       try {
         const implementation = implementationOf(this, spec);
         if (!implementation) {
+          const forwarded = this.#forwardToInner(declaring, slot, spec, structReturn, args);
+          if (forwarded) return forwarded.result;
           writeMemory(sret, Buffer.alloc(ctypes.sizeof(structReturn as ctypes.StructureClass)));
           return sret;
         }
-        const value = spec.marshal ? callCommethod(this, implementation, spec, declaring, methodArgs, true) : implementation.apply(this, methodArgs);
+        const value = spec.marshal ? callCommethod(this, implementation, spec, declaring, methodArgs, true) : implementation.apply(this, decodeRawStdArgs(spec.argtypes, methodArgs));
         writeMemory(sret, structureBytes(structReturn, value));
         return sret;
       } catch (error) {
@@ -442,9 +507,13 @@ export class COMObject {
     }
     try {
       const implementation = implementationOf(this, spec);
-      if (!implementation) return hresult ? E_NOTIMPL : spec.restype === null ? undefined : 0;
+      if (!implementation) {
+        const forwarded = this.#forwardToInner(declaring, slot, spec, null, args);
+        if (forwarded) return forwarded.result;
+        return hresult ? E_NOTIMPL : spec.restype === null ? undefined : 0;
+      }
       if (!spec.marshal) {
-        const result = implementation.apply(this, args);
+        const result = implementation.apply(this, decodeRawStdArgs(spec.argtypes, args));
         if (!hresult) return result ?? (spec.restype === null ? undefined : 0);
         return typeof result === "number" ? result : S_OK;
       }
@@ -476,11 +545,14 @@ export class COMObject {
     if (this.#state.ftm && key === IID_IMARSHAL_KEY) return true;
     const inner = this.#state.inner;
     if (inner) {
-      const [hr, ptr] = rawQueryInterface(inner.address, guid);
-      if (hr >= 0 && ptr) {
-        rawRelease(ptr);
-        return true;
-      }
+      return this.#withStabilizedRef(() => {
+        const [hr, ptr] = rawQueryInterface(inner.address, guid);
+        if (hr >= 0 && ptr) {
+          rawRelease(ptr);
+          return true;
+        }
+        return false;
+      });
     }
     return false;
   }
@@ -837,20 +909,33 @@ export class VariantEnumerator extends COMObject {
   }
 
   Next(celt: number, rgVar: bigint | null, pCeltFetched: bigint | null): number {
+    const requested = celt >>> 0;
     if (!rgVar) return E_POINTER;
-    let fetched = 0;
+    if (requested > 1 && !pCeltFetched) return E_INVALIDARG;
+    if (pCeltFetched) ctypes.writeValue(pCeltFetched, ctypes.c_uint32, 0);
+    const slots: Buffer[] = [];
     try {
-      while (fetched < celt && this.#position < this.items.length) {
+      while (slots.length < requested && this.#position + slots.length < this.items.length) {
         const slot = Buffer.alloc(VARIANT_SIZE);
-        writeVariant(slot, this.items[this.#position]);
-        writeMemory(rgVar + BigInt(fetched * VARIANT_SIZE), slot);
-        fetched++;
-        this.#position++;
+        writeVariant(slot, this.items[this.#position + slots.length]);
+        slots.push(slot);
       }
-    } finally {
-      if (pCeltFetched) ctypes.writeValue(pCeltFetched, ctypes.c_uint32, fetched);
+    } catch (error) {
+      for (const slot of slots) {
+        try {
+          clearVariant(slot);
+        } catch {
+          // Best-effort cleanup of already-converted VARIANTs.
+        }
+      }
+      throw error;
     }
-    return fetched === celt ? S_OK : S_FALSE;
+    for (let i = 0; i < slots.length; i++) {
+      writeMemory(rgVar + BigInt(i * VARIANT_SIZE), slots[i]);
+    }
+    this.#position += slots.length;
+    if (pCeltFetched) ctypes.writeValue(pCeltFetched, ctypes.c_uint32, slots.length);
+    return slots.length === requested ? S_OK : S_FALSE;
   }
 
   Skip(celt: number): number {

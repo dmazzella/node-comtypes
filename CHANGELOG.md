@@ -5,6 +5,27 @@ All notable changes to `@node-ctypes/comtypes` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2026-12-25
+
+### Changed
+
+- Updated `node-ctypes` dependency to `^2.20.0`.
+
+### Fixed
+
+- **Asymmetric `get` / `set` TypeScript property accessors, derived property inheritance & `InterfacePointer<I>` variance preservation**:
+  - `generateModule()` (`src/typelib/generate.ts`) now emits distinct `get` and `set` TypeScript accessors whenever a writable COM property's input type (`propput`, `propputref`, `DISPPROPERTY`, or `DISPMETHOD` `propput`/`propputref`) differs from its `propget` output type, emits write-only `set` accessors when no `propget` exists, inherits base `propget`/`propput`/`propputref` specs when a derived interface extends an inherited property, re-emits inherited asymmetric/write-only properties when `Omit<...>` is used for shadowed members, and emits `Uint8Array` instead of Node-global `Buffer` so generated files compile without `@types/node`.
+  - `COMInterface` (`src/interface.ts`) now merges inherited `propget`/`propput`/`propputref` descriptors at runtime when a derived interface adds a setter or getter to an inherited property; `COMPointer.prototype.interface` (`src/pointer.ts`) is now a prototype getter; and `MethodsOf`, `SyncMethodsOf`, `PropertiesOf`, `InterfacePointer<I>`, and `SyncPointer<I>` exclude `COMPointer` prototype collisions at definition time (`WithoutPointerMembers<T>`) instead of flattening `get`/`set` variance via `Omit<InterfaceMethods<I>, keyof COMPointer>`.
+- **`COMObject` partial-interface forwarding, outer-refcount stabilization & pointer/string callback ABI**:
+  - When a `COMObject` attaches an inner object via `setAggregateInner(inner)` and only implements a subset of methods on an interface in `_com_interfaces_`, unimplemented vtable slots (including MSVC `sret` struct returns, raw `c_char_p`/`c_wchar_p` strings, and `POINTER(T)` returns) forward losslessly to `inner` when it supports the declaring interface IID, stabilizing `outer.refCount` around transient inner `QueryInterface`/`Release` probes (`#forwardToInner` and `supportsInterface`) so true COM aggregates at `refCount === 0` never prematurely trigger `_final_release_()`.
+  - `vtableFor` now maps `POINTER(T)` and function-pointer `STDMETHOD` return types to `c_void_p` so `COMObject` supports pointer-returning methods natively, and `CoCreateFreeThreadedMarshaler` now accepts a `COMObject` (`{ addressOf(): bigint }`) directly in addition to `COMPointer` and `bigint`.
+- **`IDispatch` server `DISPPARAMS` / `GetIDsOfNames` bounds validation & `VariantEnumerator.Next` atomicity**:
+  - `dispatchInvoke` and `dispatchGetIDsOfNames` (`src/server/automation.ts`) now validate `cNamedArgs <= cArgs`, non-null `rgvarg` / `rgdispidNamedArgs` pointers, and `cNames === 0` / clamped `rgDispId` writes (`E_INVALIDARG` / `E_POINTER`).
+  - `VariantEnumerator.Next` (`IEnumVARIANT::Next`) returns `E_INVALIDARG` when `celt > 1` and `pCeltFetched` is `NULL`, initializes `*pCeltFetched = 0`, and converts batch items before writing `rgVar` so partial conversion errors call `clearVariant` on already-allocated `VARIANT`s without leaking native resources.
+- **CLI `--js` temporary `.ts` cleanup, `Disposable` lib & Node 24+ `require(esm)` exports**:
+  - `node-comtypes generate ... --js` (`src/cli.ts`) removes the intermediate `.ts` file inside a `finally` block on compile failure and includes `lib.esnext.disposable.d.ts`.
+  - Added `"default"` export conditions to `package.json` `"exports"` so `NodeNext` CommonJS output loads cleanly via Node 24+ `require(esm)`.
+
 ## [0.4.2] - 2026-12-22
 
 ### Changed

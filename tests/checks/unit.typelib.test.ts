@@ -28,6 +28,7 @@ const func = (name: string, slot: number, params: unknown[], invkind = "method",
 const IID_ITHING = "{A0000000-0000-0000-0000-000000000001}";
 const IID_IOTHER = "{A0000000-0000-0000-0000-000000000002}";
 const IID_EVENTS = "{A0000000-0000-0000-0000-000000000003}";
+const IID_ITHING_EX = "{A0000000-0000-0000-0000-000000000004}";
 
 export const model = {
   name: "Synthetic",
@@ -109,6 +110,9 @@ export const model = {
           4,
         ),
         func("Paint", 13, [{ name: "color", type: user("Color", TKIND.ALIAS), flags: IN }], "method", 5),
+        func("ActiveTarget", 14, [{ name: "target", type: ptr(ptr(user("IOther", TKIND.INTERFACE, IID_IOTHER))), flags: OUT | RETVAL }], "propget", 6),
+        func("ActiveTarget", 15, [{ name: "target", type: vt(VT.BSTR), flags: IN }], "propput", 6),
+        func("ActiveTarget", 16, [{ name: "target", type: ptr(user("IOther", TKIND.INTERFACE, IID_IOTHER)), flags: IN }], "propputref", 6),
       ],
     },
     {
@@ -125,12 +129,30 @@ export const model = {
       ],
     },
     {
+      kind: "interface",
+      name: "IThingEx",
+      doc: null,
+      flags: 0x1040,
+      iid: IID_ITHING_EX,
+      base: user("IThing", TKIND.DISPATCH, IID_ITHING),
+      dual: true,
+      methods: [
+        // Adds propput to IThing's read-only propget Count, and shadows Paint (testing Omit + inherited asymmetric variance).
+        func("Count", 17, [{ name: "value", type: vt(VT.I4), flags: IN }], "propput", 2),
+        func("Paint", 18, [{ name: "color", type: user("Color", TKIND.ALIAS), flags: IN }], "method", 5),
+      ],
+    },
+    {
       kind: "dispinterface",
       name: "ThingEvents",
       doc: null,
       flags: 0x1000,
       iid: IID_EVENTS,
-      methods: [{ ...func("Changed", -1, [{ name: "count", type: vt(VT.I4), flags: IN }], "method", 1), returns: vt(VT.VOID) }],
+      methods: [
+        { ...func("Changed", -1, [{ name: "count", type: vt(VT.I4), flags: IN }], "method", 1), returns: vt(VT.VOID) },
+        { ...func("Caption", -1, [], "propget", 4), returns: vt(VT.BSTR) },
+        { ...func("Caption", -1, [{ name: "value", type: vt(VT.BSTR), flags: IN }], "propput", 4), returns: vt(VT.VOID) },
+      ],
       properties: [
         { name: "Enabled", memid: 2, type: vt(VT.BOOL), readonly: false, doc: null },
         { name: "Version", memid: 3, type: vt(VT.BSTR), readonly: true, doc: null },
@@ -235,7 +257,7 @@ describe("buildModule", () => {
     assert.equal(IThing.base, IDispatch, "built-in base interfaces are reused");
     assert.deepEqual(
       IThing.methods.map((spec) => spec.name),
-      ["_get_Name", "_set_Name", "_get_Count", "_get_Item", "Find", "Stamp", "Paint"],
+      ["_get_Name", "_set_Name", "_get_Count", "_get_Item", "Find", "Stamp", "Paint", "_get_ActiveTarget", "_set_ActiveTarget", "_setref_ActiveTarget"],
     );
     assert.equal(IThing.methodIndex.get("Find"), 11);
     const find = IThing.methods[4] as unknown as { params: { name: string; optional: boolean; lcid: boolean; output: boolean; defaultValue: unknown }[]; requiredArguments: number; dispid: number };
@@ -268,6 +290,8 @@ describe("buildModule", () => {
         ["_get_Enabled", 2],
         ["_get_Version", 3],
         ["Changed", 1],
+        ["_get_Caption", 4],
+        ["_set_Caption", 4],
       ],
     );
     const thing = module.Thing as CoClass;
@@ -284,8 +308,9 @@ describe("generateModule", () => {
     assert.equal(moduleFileName(model), "Synthetic.ts");
     assert.match(source, /export const __MIDL_Color = module\$\["__MIDL_Color"\] as \{ readonly Red: 1; readonly Blue: 4 \};/);
     assert.match(source, /export const Color = __MIDL_Color;\nexport type Color = __MIDL_Color;/);
-    assert.match(source, /export interface IThingMethods extends Omit<InterfaceMethods\$<typeof IDispatch\$>/);
-    assert.match(source, /  Name: string;/);
+    assert.match(source, /export interface IThingMethods extends InterfaceMethods\$<typeof IDispatch\$>/);
+    assert.match(source, /  get Name\(\): string;\n  set Name\(value: string \| null\);/);
+    assert.match(source, /  get ActiveTarget\(\): InterfacePointer\$<typeof IOther> \| null;\n  set ActiveTarget\(value: string \| null \| ComObject\$ \| null\);/);
     assert.match(source, /  readonly Count: number;/);
     assert.match(source, /  Item\(index: unknown\): InterfacePointer\$<typeof IThing> \| null;/);
     assert.match(source, /  Find\(what: string \| null, start\?: number\): \[InterfacePointer\$<typeof IOther> \| null, unknown\[\] \| null\];/);
@@ -312,6 +337,10 @@ describe("generateModule", () => {
           `declare const thing: InterfacePointer<typeof Synthetic.IThing>;`,
           `const name: string = thing.Name;`,
           `thing.Name = "x";`,
+          `thing.Name = null;`,
+          `const activeTarget = thing.ActiveTarget;`,
+          `thing.ActiveTarget = "conn-string";`,
+          `thing.ActiveTarget = activeTarget;`,
           `const count: number = thing.Count;`,
           `const [other, matches] = await thing.Find("x");`,
           `const back = await other?.Back();`,
@@ -324,15 +353,23 @@ describe("generateModule", () => {
           `const [syncOther] = sync(thing).Find("x");`,
           `declare const events: InterfacePointer<typeof Synthetic.ThingEvents>;`,
           `events.Enabled = true;`,
+          `const caption: string = events.Caption;`,
+          `events.Caption = "hello";`,
+          `events.Caption = null;`,
           `const version: string = events.Version;`,
           `await events.Changed(3);`,
-          `// @ts-expect-error Count is read-only.`,
+          `declare const thingEx: InterfacePointer<typeof Synthetic.IThingEx>;`,
+          `const exCount: number = thingEx.Count;`,
+          `thingEx.Count = 42;`,
+          `thingEx.Name = null;`,
+          `thingEx.ActiveTarget = "derived-conn";`,
+          `// @ts-expect-error Count is read-only on base IThing.`,
           `thing.Count = 1;`,
           `// @ts-expect-error Version is read-only.`,
           `events.Version = "2";`,
           `// @ts-expect-error Find requires what.`,
           `thing.Find();`,
-          `void [name, count, matches, again, point, version, notAwaited, syncOther];`,
+          `void [name, count, matches, again, point, caption, exCount, version, notAwaited, syncOther];`,
         ].join("\n"),
       );
       const program = ts.createProgram([join(directory, "usage.ts")], {
@@ -344,7 +381,7 @@ describe("generateModule", () => {
         skipLibCheck: true,
         allowImportingTsExtensions: true,
         lib: ["lib.es2022.d.ts", "lib.esnext.disposable.d.ts"],
-        types: ["node"],
+        types: [],
       });
       const errors = ts.getPreEmitDiagnostics(program);
       assert.equal(errors.length, 0, ts.formatDiagnostics(errors, { getCanonicalFileName: (name) => name, getCurrentDirectory: () => directory, getNewLine: () => "\n" }));

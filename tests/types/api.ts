@@ -329,7 +329,18 @@ const resolvedWeak: InterfacePointer<typeof IUnknown> | null = weakRef ? resolve
 const restrictedDetails = takeRestrictedErrorInfo();
 const restrictedText: string | null | undefined = restrictedDetails?.restrictedDescription;
 using ftm = CoCreateFreeThreadedMarshaler(null);
+using ftmFromObj = CoCreateFreeThreadedMarshaler(jsThing);
 using marshalPtr = ftm.QueryInterface(IMarshal);
 const weakServer = new WeakReference(jsThing);
 jsThing.enableFreeThreadedMarshaler();
-void [IAgileObject, IRestrictedErrorInfo, IWeakReference, resolvedWeak, restrictedText, marshalPtr, weakServer];
+
+// Generic `<I extends InterfaceDef<any>>` must preserve strongly-typed `COMPointer<I>` members (never collapse to `any`)
+function probeGenericPointer<I extends InterfaceDef<any>>(addr: bigint, iface: I): bigint {
+  const op = COMPointer.fromAddress(addr, iface);
+  let queried: InterfacePointer<typeof IStreamDef> | null = null;
+  queried = op.QueryInterface(IStreamDef);
+  // Narrowing `queried` from `T | null` to `T` fails if `op.QueryInterface` ever resolves to `any`!
+  const syncedStream = sync(queried);
+  return syncedStream.address;
+}
+void [IAgileObject, IRestrictedErrorInfo, IWeakReference, resolvedWeak, restrictedText, ftmFromObj, marshalPtr, weakServer, probeGenericPointer];

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -46,25 +46,28 @@ async function emitJavaScript(directory: string, file: string, source: string, s
   }
   const input = join(directory, file);
   writeFileSync(input, source);
-  const program = ts.createProgram([input], {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.NodeNext,
-    moduleResolution: ts.ModuleResolutionKind.NodeNext,
-    declaration: true,
-    skipLibCheck: true,
-    strict: true,
-    outDir: directory,
-    rootDir: directory,
-    paths: typePaths(specifier),
-  });
-  const result = program.emit();
-  const errors = ts
-    .getPreEmitDiagnostics(program)
-    .concat(result.diagnostics)
-    .filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error);
-  if (errors.length) throw new Error(ts.formatDiagnostics(errors, { getCanonicalFileName: (name) => name, getCurrentDirectory: () => directory, getNewLine: () => "\n" }));
-  const { rmSync } = await import("node:fs");
-  rmSync(input);
+  try {
+    const program = ts.createProgram([input], {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      lib: ["lib.es2022.d.ts", "lib.esnext.disposable.d.ts"],
+      declaration: true,
+      skipLibCheck: true,
+      strict: true,
+      outDir: directory,
+      rootDir: directory,
+      paths: typePaths(specifier),
+    });
+    const result = program.emit();
+    const errors = ts
+      .getPreEmitDiagnostics(program)
+      .concat(result.diagnostics)
+      .filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error);
+    if (errors.length) throw new Error(ts.formatDiagnostics(errors, { getCanonicalFileName: (name) => name, getCurrentDirectory: () => directory, getNewLine: () => "\n" }));
+  } finally {
+    rmSync(input, { force: true });
+  }
   const stem = basename(file, ".ts");
   return [join(directory, `${stem}.js`), join(directory, `${stem}.d.ts`)];
 }

@@ -5,7 +5,7 @@ import { ByRef, VARIANT, VARIANT_SIZE, clearVariant, readVariant, writeReference
 import { adoptDispatch, isDispatch, release } from "../client/dynamic.ts";
 import type { DispatchPointer } from "../automation/dispatch.ts";
 import { COMError } from "../errors.ts";
-import { DISP_E_BADPARAMCOUNT, DISP_E_EXCEPTION, DISP_E_MEMBERNOTFOUND, DISP_E_UNKNOWNNAME, E_FAIL, E_POINTER, S_OK } from "../hresult.ts";
+import { DISP_E_BADPARAMCOUNT, DISP_E_EXCEPTION, DISP_E_MEMBERNOTFOUND, DISP_E_UNKNOWNNAME, E_FAIL, E_INVALIDARG, E_POINTER, S_OK } from "../hresult.ts";
 import { derivesFrom } from "../interface.ts";
 import type { InterfaceDef, MethodSpec } from "../interface.ts";
 import { IDispatch } from "../interfaces/dispatch.ts";
@@ -122,6 +122,7 @@ function resolveName(object: COMObject, name: string): Member | null {
 
 /** Default `GetIDsOfNames`: members of the dual interfaces, then the JavaScript members. */
 export function defaultIdsOfNames(object: COMObject, names: readonly string[]): number[] {
+  if (!names.length) return [];
   const member = resolveName(object, names[0]);
   if (!member) throw new DispatchError(DISP_E_UNKNOWNNAME);
   return names.map((name, index) => {
@@ -191,13 +192,19 @@ function readNames(rgszNames: bigint, count: number): string[] {
 
 /** `IDispatch::GetIDsOfNames` for a `COMObject`, through its `_ids_of_names_`. */
 export function dispatchGetIDsOfNames(object: COMObject, rgszNames: bigint | null, cNames: number, rgDispId: bigint | null): number {
-  if (!rgszNames || !rgDispId) return E_POINTER;
-  const write = (ids: readonly number[]) => ids.forEach((id, index) => ctypes.writeValue(rgDispId, ctypes.c_int32, id, index * 4));
+  const count = cNames >>> 0;
+  if (!rgDispId || (count > 0 && !rgszNames)) return E_POINTER;
+  if (count === 0) return S_OK;
+  const write = (ids: readonly number[]) => {
+    for (let index = 0; index < count; index++) {
+      ctypes.writeValue(rgDispId, ctypes.c_int32, index < ids.length ? ids[index] : DISPID_UNKNOWN, index * 4);
+    }
+  };
   try {
-    write(object._ids_of_names_(readNames(rgszNames, cNames)));
+    write(object._ids_of_names_(readNames(rgszNames!, count)));
     return S_OK;
   } catch (error) {
-    write(Array.from({ length: cNames }, () => DISPID_UNKNOWN));
+    write([]);
     return error instanceof COMError && error.hresult < 0 ? error.hresult : DISP_E_UNKNOWNNAME;
   }
 }
@@ -233,25 +240,30 @@ function fillException(pExcepInfo: bigint, object: COMObject, error: unknown): v
 export function dispatchInvoke(object: COMObject, dispid: number, flags: number, pDispParams: bigint | null, pVarResult: bigint | null, pExcepInfo: bigint | null, _puArgErr: bigint | null): number {
   if (!pDispParams) return E_POINTER;
   const params = DISPPARAMS.from_address(pDispParams);
+  const cArgs = params.cArgs >>> 0;
+  const cNamedArgs = params.cNamedArgs >>> 0;
+  if (cNamedArgs > cArgs || (cArgs > 0 && !params.rgvarg) || (cNamedArgs > 0 && !params.rgdispidNamedArgs)) {
+    return E_INVALIDARG;
+  }
   const values: unknown[] = [];
   const slots: { address: bigint; vt: number; reference: ByRef }[] = [];
   const references: (ByRef | undefined)[] = [];
   try {
-    for (let index = 0; index < params.cArgs; index++) {
+    for (let index = 0; index < cArgs; index++) {
       const variant = readMemory(params.rgvarg! + BigInt(index * VARIANT_SIZE), VARIANT_SIZE);
       const value = incoming(readVariant(variant));
       values.push(value);
       const vt = variant.readUInt16LE(0);
-      if (vt & VT_BYREF && index >= params.cNamedArgs) {
+      if (vt & VT_BYREF && index >= cNamedArgs) {
         const target = POINTER_SIZE === 8 ? variant.readBigUInt64LE(8) : BigInt(variant.readUInt32LE(8));
         const reference = new ByRef(value, (vt & ~VT_BYREF) === VT_VARIANT ? null : vt & ~VT_BYREF);
         slots.push({ address: target, vt: vt & ~VT_BYREF, reference });
-        references[params.cArgs - 1 - index] = reference;
+        references[cArgs - 1 - index] = reference;
       }
     }
     const named = new Map<number, unknown>();
-    for (let index = 0; index < params.cNamedArgs; index++) named.set(ctypes.readValue(params.rgdispidNamedArgs! + BigInt(index * 4), ctypes.c_int32), values[index]);
-    const positional = values.slice(params.cNamedArgs).reverse();
+    for (let index = 0; index < cNamedArgs; index++) named.set(ctypes.readValue(params.rgdispidNamedArgs! + BigInt(index * 4), ctypes.c_int32), values[index]);
+    const positional = values.slice(cNamedArgs).reverse();
     const initial = slots.map((slot) => slot.reference.value);
     const result = object._invoke_(dispid, flags, { positional, named, references });
     slots.forEach((slot, index) => {

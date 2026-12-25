@@ -26,9 +26,23 @@ function writePointer(address: bigint, value: bigint | null): void {
   ctypes.writeValue(address, ctypes.c_void_p, value ?? 0n);
 }
 
-/** Callback argument type: pointers arrive as raw addresses. */
+function isFunctionPointerType(type: unknown): boolean {
+  return typeof type === "function" && (type as { _isFuncPtr?: boolean })._isFuncPtr === true;
+}
+
+/** Callback argument type: pointers (including `c_wchar_p`, `c_char_p`, and function pointers) arrive as raw addresses. */
 export function callbackArgtype(type: ctypes.FFIType): ctypes.FFIType {
-  return isPointerType(type) ? ctypes.c_void_p : type;
+  if (isPointerType(type) || isFunctionPointerType(type) || type === ctypes.c_wchar_p || type === ctypes.c_char_p) {
+    return ctypes.c_void_p;
+  }
+  return type;
+}
+
+/** Callback return type: typed `POINTER(T)` and function-pointer returns map to `c_void_p`; `c_wchar_p`/`c_char_p` stay as-is so JS strings and forwarded `bigint` addresses both work. */
+export function callbackRestype(type: ctypes.FFIType | null): ctypes.FFIType | null {
+  if (type === null) return null;
+  if (isPointerType(type) || isFunctionPointerType(type)) return ctypes.c_void_p;
+  return type;
 }
 
 /** `VT_ERROR`/`DISP_E_PARAMNOTFOUND` (an omitted optional argument) becomes `undefined`. */
@@ -79,6 +93,13 @@ export function decodeInput(kind: ParamKind, native: unknown, self: InterfaceDef
     case "pointer":
       // VARIANT* is a value; other T* stay raw addresses (often arrays, size_is).
       return kind.base.kind === "variant" ? (native ? decodeIndirect(kind.base, native as bigint, self) : undefined) : native;
+    case "simple":
+      if (kind.type === ctypes.c_wchar_p) return native ? ctypes.wstring_at(native as bigint) : null;
+      if (kind.type === ctypes.c_char_p) return native ? new ctypes.c_char_p(native as bigint).value : null;
+      return native;
+    case "raw":
+      if (isFunctionPointerType(kind.type)) return native ? (kind.type as unknown as (addr: bigint) => unknown)(native as bigint) : null;
+      return native;
     default:
       return native;
   }

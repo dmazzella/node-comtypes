@@ -266,7 +266,7 @@ interface PointerState {
  */
 export class COMPointer<I extends InterfaceDef = InterfaceDef> implements Disposable {
   readonly [COM_POINTER_BRAND] = true;
-  readonly interface: I;
+  readonly #interface: I;
   #reference: Reference;
   #vtable = 0n;
   #bound: (Callable | undefined)[] | null = null;
@@ -283,8 +283,8 @@ export class COMPointer<I extends InterfaceDef = InterfaceDef> implements Dispos
       if (state.view) return state.view;
       viewOf = pointer;
       try {
-        const SyncClass = (pointer.interface as InterfaceDef<any>).SyncPointer;
-        return (state.view = new SyncClass(pointer.#reference.address, pointer.interface));
+        const SyncClass = (pointer.#interface as InterfaceDef<any>).SyncPointer;
+        return (state.view = new SyncClass(pointer.#reference.address, pointer.#interface));
       } finally {
         viewOf = null;
       }
@@ -293,7 +293,7 @@ export class COMPointer<I extends InterfaceDef = InterfaceDef> implements Dispos
 
   constructor(address: bigint, iface: I) {
     if (typeof address !== "bigint" || address === 0n) throw new TypeError("COMPointer requires a non-NULL address");
-    this.interface = iface;
+    this.#interface = iface;
     if (viewOf) {
       // A synchronous view: same reference, same state.
       this.#reference = viewOf.#reference;
@@ -304,6 +304,10 @@ export class COMPointer<I extends InterfaceDef = InterfaceDef> implements Dispos
       return;
     }
     this.#reference = track(address, this);
+  }
+
+  get interface(): I {
+    return this.#interface;
   }
 
   #ensureState(): PointerState {

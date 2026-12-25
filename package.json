@@ -1,6 +1,6 @@
 {
   "name": "@node-ctypes/comtypes",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Typed Windows COM client and server support for Node.js powered by node-ctypes, inspired by Python comtypes",
   "author": "Damiano Mazzella",
   "license": "MIT",
@@ -21,31 +21,38 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./low-level": {
       "types": "./dist/low-level/index.d.ts",
-      "import": "./dist/low-level/index.js"
+      "import": "./dist/low-level/index.js",
+      "default": "./dist/low-level/index.js"
     },
     "./interfaces": {
       "types": "./dist/interfaces/index.d.ts",
-      "import": "./dist/interfaces/index.js"
+      "import": "./dist/interfaces/index.js",
+      "default": "./dist/interfaces/index.js"
     },
     "./automation": {
       "types": "./dist/automation/index.d.ts",
-      "import": "./dist/automation/index.js"
+      "import": "./dist/automation/index.js",
+      "default": "./dist/automation/index.js"
     },
     "./client": {
       "types": "./dist/client/index.d.ts",
-      "import": "./dist/client/index.js"
+      "import": "./dist/client/index.js",
+      "default": "./dist/client/index.js"
     },
     "./server": {
       "types": "./dist/server/index.d.ts",
-      "import": "./dist/server/index.js"
+      "import": "./dist/server/index.js",
+      "default": "./dist/server/index.js"
     },
     "./typelib": {
       "types": "./dist/typelib/index.d.ts",
-      "import": "./dist/typelib/index.js"
+      "import": "./dist/typelib/index.js",
+      "default": "./dist/typelib/index.js"
     },
     "./package.json": "./package.json"
   },
@@ -84,7 +91,7 @@
     "prepublishOnly": "npm test"
   },
   "dependencies": {
-    "node-ctypes": "^2.19.0"
+    "node-ctypes": "^2.20.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

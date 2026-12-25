@@ -43,7 +43,7 @@ await dict.Add("counter", counter); // pass to native code like any COM object
 
 ### Method lookup, marshaling and lifetime
 
-- **Method dispatch**: vtable methods resolve by name (`Increment`, `_get_Label`, `_set_Label`, `_setref_Label`); property accessors fall back to a JS property of the same name. Unimplemented methods return `E_NOTIMPL`.
+- **Method dispatch**: vtable methods resolve by name (`Increment`, `_get_Label`, `_set_Label`, `_setref_Label`); property accessors fall back to a JS property of the same name. Unimplemented methods forward to the aggregate inner object (when attached via `setAggregateInner()` and supporting the declaring interface IID), or otherwise return `E_NOTIMPL`.
 - **Arguments and outputs**:
   - `COMMETHOD` inputs are decoded automatically; return a single value for one `[out]` parameter or an array for multiple `[out]` parameters (`[in, out]` parameters arrive as inputs and are written back from the return value). Methods returning a `Structure` or `Union` by value (`sret` ABI) write the returned instance (or plain object of fields) into the hidden return buffer automatically. A `[in] VARIANT*` arrives decoded; other `T*` pointers arrive as raw addresses.
   - `STDMETHOD` slots receive raw `node-ctypes` arguments (pointers as `bigint`) and may return an `HRESULT` (or a `Structure` / `Union` when declared as a struct-return slot).
@@ -83,7 +83,7 @@ outer.releaseAggregate();
 | Method                                       | Purpose                                                                                                                                                    |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `addressOf(iface?)`                          | Returns the native vtable pointer for `iface` (default: primary interface / `IUnknown`)                                                                    |
-| `setAggregateInner(inner, { own? })`         | Sets the non-delegating inner `IUnknown` used as fallback for `QueryInterface`                                                                             |
+| `setAggregateInner(inner, { own? })`         | Sets the non-delegating inner `IUnknown` used as fallback for `QueryInterface` and unimplemented vtable slots on `_com_interfaces_`                        |
 | `enableFreeThreadedMarshaler()`              | Aggregates `CoCreateFreeThreadedMarshaler(this)` in a dedicated slot for `IMarshal` without creating refcount cycles (combinable with `setAggregateInner`) |
 | `delegateInterface(iface, target, { own? })` | Forwards `QueryInterface` for `iface` directly to `target` (queried if needed)                                                                             |
 | `undelegateInterface(iface)`                 | Removes a previously registered interface delegate (releasing it if owned)                                                                                 |

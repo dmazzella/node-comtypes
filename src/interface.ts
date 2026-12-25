@@ -112,6 +112,7 @@ export type MethodFunction<S, Self = unknown> = S extends { readonly __commethod
       ? NonNullable<F>
       : never;
 
+type PointerMemberName = keyof COMPointer;
 type Getter<S> = S extends { readonly kind: "propget" } ? S : never;
 type Setter<S> = S extends { readonly kind: "propput" | "propputref" } ? S : never;
 type AccessorNames<M extends readonly MethodSpec[], Self> = { [S in M[number] as S extends Getter<S> ? (MethodFunction<S, Self> extends () => any ? S["property"] : never) : never]: true };
@@ -119,15 +120,15 @@ type SetterNames<M extends readonly MethodSpec[]> = Setter<M[number]>["property"
 
 /** Properties of `propget` methods without required arguments, writable with a matching `propput`/`propputref`. */
 export type PropertiesOf<M extends readonly MethodSpec[], Self = unknown> = {
-  readonly [S in M[number] as S extends Getter<S> ? (MethodFunction<S, Self> extends () => any ? (S["property"] extends SetterNames<M> ? never : S["property"]) : never) : never]: ReturnType<MethodFunction<S, Self>>;
+  readonly [S in M[number] as S extends Getter<S> ? (S["property"] extends PointerMemberName ? never : MethodFunction<S, Self> extends () => any ? (S["property"] extends SetterNames<M> ? never : S["property"]) : never) : never]: ReturnType<MethodFunction<S, Self>>;
 } & {
-  -readonly [S in M[number] as S extends Getter<S> ? (MethodFunction<S, Self> extends () => any ? (S["property"] extends SetterNames<M> ? S["property"] : never) : never) : never]: ReturnType<MethodFunction<S, Self>>;
+  -readonly [S in M[number] as S extends Getter<S> ? (S["property"] extends PointerMemberName ? never : MethodFunction<S, Self> extends () => any ? (S["property"] extends SetterNames<M> ? S["property"] : never) : never) : never]: ReturnType<MethodFunction<S, Self>>;
 } & {
   /** `propget` with required arguments: a method named after the property. */
-  [S in M[number] as S extends Getter<S> ? (MethodFunction<S, Self> extends () => any ? never : S["property"]) : never]: MethodFunction<S, Self>;
+  [S in M[number] as S extends Getter<S> ? (S["property"] extends PointerMemberName ? never : MethodFunction<S, Self> extends () => any ? never : S["property"]) : never]: MethodFunction<S, Self>;
 } & {
   /** Write-only properties. */
-  -readonly [S in M[number] as S extends Setter<S> ? (S["property"] extends keyof AccessorNames<M, Self> ? never : MethodFunction<S, Self> extends (value: any) => any ? S["property"] : never) : never]: Parameters<MethodFunction<S, Self>>[0];
+  -readonly [S in M[number] as S extends Setter<S> ? (S["property"] extends PointerMemberName | keyof AccessorNames<M, Self> ? never : MethodFunction<S, Self> extends (value: any) => any ? S["property"] : never) : never]: Parameters<MethodFunction<S, Self>>[0];
 };
 
 /** The same function, returning a promise of its result. */
@@ -140,10 +141,10 @@ type MemberOf<S, Self> = S extends { readonly kind: "method" } ? Asynchronous<Me
  * Method and property signatures of a `methods` tuple, with `SELF` resolved
  * to `Self`: methods return promises, properties and accessors are synchronous.
  */
-export type MethodsOf<M extends readonly MethodSpec[], Self = unknown> = { [S in M[number] as S["name"]]: MemberOf<S, Self> } & PropertiesOf<M, Self>;
+export type MethodsOf<M extends readonly MethodSpec[], Self = unknown> = { [S in M[number] as S["name"] extends PointerMemberName ? never : S["name"]]: MemberOf<S, Self> } & PropertiesOf<M, Self>;
 
 /** Like {@link MethodsOf}, with every method synchronous (the `sync()` view). */
-export type SyncMethodsOf<M extends readonly MethodSpec[], Self = unknown> = { [S in M[number] as S["name"]]: MethodFunction<S, Self> } & PropertiesOf<M, Self>;
+export type SyncMethodsOf<M extends readonly MethodSpec[], Self = unknown> = { [S in M[number] as S["name"] extends PointerMemberName ? never : S["name"]]: MethodFunction<S, Self> } & PropertiesOf<M, Self>;
 
 /** Method signatures of an interface, including the inherited ones. */
 export type InterfaceMethods<I> = I extends { readonly __methods?: infer T } ? NonNullable<T> : {};
@@ -151,11 +152,17 @@ export type InterfaceMethods<I> = I extends { readonly __methods?: infer T } ? N
 /** Synchronous method signatures of an interface, including the inherited ones. */
 export type SyncInterfaceMethods<I> = I extends { readonly __sync?: infer T } ? NonNullable<T> : {};
 
+type WithoutPointerMembers<T> = [0 extends 1 & T ? Omit<any, keyof COMPointer> : T] extends [infer U extends object]
+  ? [keyof U & keyof COMPointer] extends [never]
+    ? U
+    : Omit<U, keyof COMPointer>
+  : {};
+
 /** A typed pointer to interface `I`: {@link COMPointer} plus the interface methods and properties. */
-export type InterfacePointer<I extends InterfaceDef<any> = InterfaceDef> = COMPointer<I> & Omit<InterfaceMethods<I>, keyof COMPointer>;
+export type InterfacePointer<I extends InterfaceDef<any> = InterfaceDef> = COMPointer<I> & WithoutPointerMembers<InterfaceMethods<I>>;
 
 /** A synchronous view of a pointer to interface `I` (see `sync()`). */
-export type SyncPointer<I extends InterfaceDef<any> = InterfaceDef> = COMPointer<I> & Omit<SyncInterfaceMethods<I>, keyof COMPointer>;
+export type SyncPointer<I extends InterfaceDef<any> = InterfaceDef> = COMPointer<I> & WithoutPointerMembers<SyncInterfaceMethods<I>>;
 
 /** The synchronous view type of a pointer type. */
 export type Synchronous<P> = P extends COMPointer<infer I> ? SyncPointer<I> : never;
@@ -214,8 +221,30 @@ function isComObject(value: unknown): boolean {
   return value !== null && (typeof value === "object" || typeof value === "function") && (value as Record<symbol, unknown>)[Symbol.for("node-comtypes.pointer")] instanceof COMPointer;
 }
 
-function installProperties(prototype: object, methods: readonly MethodSpec[]): void {
+function expandDispAccessors(members: readonly MethodSpec[]): MethodSpec[] {
+  const out: MethodSpec[] = [];
+  for (const member of members) {
+    out.push(member);
+    if (member.dispatch && member.kind === "propget" && member.writable) {
+      out.push({ ...member, name: `_set_${member.property}`, kind: "propput", requiredArguments: 1, inputArguments: 1 });
+    }
+  }
+  return out;
+}
+
+function installProperties(prototype: object, methods: readonly MethodSpec[], inherited: readonly MethodSpec[] = []): void {
+  const touched = new Set<string>();
+  for (const method of methods) {
+    if (method.kind !== "method") touched.add(method.property);
+  }
+  if (!touched.size) return;
   const groups = new Map<string, { get?: MethodSpec; put?: MethodSpec; putref?: MethodSpec }>();
+  for (const method of inherited) {
+    if (method.kind === "method" || !touched.has(method.property)) continue;
+    const group = groups.get(method.property) ?? {};
+    group[method.kind === "propget" ? "get" : method.kind === "propput" ? "put" : "putref"] = method;
+    groups.set(method.property, group);
+  }
   for (const method of methods) {
     if (method.kind === "method") continue;
     const group = groups.get(method.property) ?? {};
@@ -223,7 +252,9 @@ function installProperties(prototype: object, methods: readonly MethodSpec[]): v
     groups.set(method.property, group);
   }
   for (const [property, { get, put, putref }] of groups) {
-    if (property in COMPointer.prototype || Object.hasOwn(prototype, property)) continue;
+    if (property in COMPointer.prototype) continue;
+    const existing = Object.getOwnPropertyDescriptor(prototype, property);
+    if (existing && "value" in existing) continue;
     if (get && (get.requiredArguments ?? get.argtypes.length) > 0) {
       // Parameterized property: a method; puts stay available as _set_X(...args, value).
       Object.defineProperty(prototype, property, {
@@ -257,7 +288,7 @@ function installProperties(prototype: object, methods: readonly MethodSpec[]): v
  * Install dispatch members: methods calling `IDispatch::Invoke` (on the COM
  * executor when `asynchronous`), plus the synchronous property accessors.
  */
-function installDispatchMembers(prototype: object, members: readonly MethodSpec[], owner: SlotOwner, asynchronous: boolean): void {
+function installDispatchMembers(prototype: object, members: readonly MethodSpec[], owner: SlotOwner, asynchronous: boolean, inherited: readonly MethodSpec[] = []): void {
   const accessors: MethodSpec[] = [];
   for (const member of members) {
     const call = member.dispatch!;
@@ -277,17 +308,19 @@ function installDispatchMembers(prototype: object, members: readonly MethodSpec[
     if (member.kind === "propget" && member.writable) {
       // DISPPROPERTY: a _set_X writer and a propput accessor spec.
       const name = `_set_${member.property}`;
-      Object.defineProperty(prototype, name, {
-        value: function (this: COMPointer, value: unknown) {
-          return call(this, [value], owner.definition!, true);
-        },
-        writable: true,
-        configurable: true,
-      });
+      if (!(name in COMPointer.prototype)) {
+        Object.defineProperty(prototype, name, {
+          value: function (this: COMPointer, value: unknown) {
+            return call(this, [value], owner.definition!, true);
+          },
+          writable: true,
+          configurable: true,
+        });
+      }
       accessors.push({ ...member, name, kind: "propput", requiredArguments: 1, inputArguments: 1 });
     }
   }
-  installProperties(prototype, accessors);
+  installProperties(prototype, accessors, inherited);
 }
 
 /**
@@ -360,10 +393,12 @@ export function COMInterface<const M extends readonly MethodSpec[] = readonly []
     Object.defineProperty(Pointer.prototype, method.name, { value: asynchronous, writable: true, configurable: true });
     Object.defineProperty(SyncPointer.prototype, method.name, { value: synchronous, writable: true, configurable: true });
   });
-  installProperties(Pointer.prototype, methods);
-  installProperties(SyncPointer.prototype, methods);
-  installDispatchMembers(Pointer.prototype, dispOwn, owner, true);
-  installDispatchMembers(SyncPointer.prototype, dispOwn, owner, false);
+  const inheritedAccessors = base ? [...base.allMethods, ...expandDispAccessors(base.dispMethods)] : [];
+  installProperties(Pointer.prototype, methods, inheritedAccessors);
+  installProperties(SyncPointer.prototype, methods, inheritedAccessors);
+  const inheritedPlusOwn = [...inheritedAccessors, ...methods];
+  installDispatchMembers(Pointer.prototype, dispOwn, owner, true, inheritedPlusOwn);
+  installDispatchMembers(SyncPointer.prototype, dispOwn, owner, false, inheritedPlusOwn);
   const dispMethods = Object.freeze([...(base?.dispMethods ?? []), ...dispOwn]);
 
   const definition = Object.freeze({ name: spec.name, iid, base, methods, allMethods, methodIndex, slots, dispMethods, Pointer, SyncPointer });
