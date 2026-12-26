@@ -146,17 +146,15 @@ export type MethodsOf<M extends readonly MethodSpec[], Self = unknown> = { [S in
 /** Like {@link MethodsOf}, with every method synchronous (the `sync()` view). */
 export type SyncMethodsOf<M extends readonly MethodSpec[], Self = unknown> = { [S in M[number] as S["name"] extends PointerMemberName ? never : S["name"]]: MethodFunction<S, Self> } & PropertiesOf<M, Self>;
 
+type AnyMethods = Omit<any, keyof COMPointer>;
+
 /** Method signatures of an interface, including the inherited ones. */
-export type InterfaceMethods<I> = I extends { readonly __methods?: infer T } ? NonNullable<T> : {};
+export type InterfaceMethods<I> = I extends { readonly __methods?: infer T } ? (0 extends 1 & T ? AnyMethods : NonNullable<T>) : {};
 
 /** Synchronous method signatures of an interface, including the inherited ones. */
-export type SyncInterfaceMethods<I> = I extends { readonly __sync?: infer T } ? NonNullable<T> : {};
+export type SyncInterfaceMethods<I> = I extends { readonly __sync?: infer T } ? (0 extends 1 & T ? AnyMethods : NonNullable<T>) : {};
 
-type WithoutPointerMembers<T> = [0 extends 1 & T ? Omit<any, keyof COMPointer> : T] extends [infer U extends object]
-  ? [keyof U & keyof COMPointer] extends [never]
-    ? U
-    : Omit<U, keyof COMPointer>
-  : {};
+type WithoutPointerMembers<T> = [keyof T & keyof COMPointer] extends [never] ? T : Omit<T, keyof COMPointer>;
 
 /** A typed pointer to interface `I`: {@link COMPointer} plus the interface methods and properties. */
 export type InterfacePointer<I extends InterfaceDef<any> = InterfaceDef> = COMPointer<I> & WithoutPointerMembers<InterfaceMethods<I>>;

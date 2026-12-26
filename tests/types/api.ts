@@ -343,4 +343,15 @@ function probeGenericPointer<I extends InterfaceDef<any>>(addr: bigint, iface: I
   const syncedStream = sync(queried);
   return syncedStream.address;
 }
-void [IAgileObject, IRestrictedErrorInfo, IWeakReference, resolvedWeak, restrictedText, ftmFromObj, marshalPtr, weakServer, probeGenericPointer];
+
+// Constrained generic `<I extends typeof SomeInterface>` must preserve all interface methods & properties on `InterfacePointer<I>` and `SyncPointer<I>`
+async function probeConstrainedGeneric<I extends typeof IStreamDef, T extends typeof IThing>(p: InterfacePointer<I>, sp: SyncPointer<I>, tp: InterfacePointer<T>): Promise<bigint> {
+  const pos: bigint = await p.Seek(0n);
+  const sPos: bigint = sp.Seek(0n);
+  const sPos2: bigint = sync(p).Seek(0n);
+  const label: string = tp.Name;
+  tp.Name = label;
+  tp.Secret = "ok";
+  return pos + sPos + sPos2;
+}
+void [IAgileObject, IRestrictedErrorInfo, IWeakReference, resolvedWeak, restrictedText, ftmFromObj, marshalPtr, weakServer, probeGenericPointer, probeConstrainedGeneric];

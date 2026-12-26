@@ -560,7 +560,7 @@ describe("Mirror mode & teardown safety", { skip }, () => {
     const pkgRoot = fileURLToPath(new URL("../..", import.meta.url));
     const cjsRes = spawnSync(
       process.execPath,
-      ["-e", `const ct = require("@node-ctypes/comtypes"); const srv = require("@node-ctypes/comtypes/server"); if (ct.version !== "0.4.3" || typeof srv.COMObject !== "function") process.exit(1);`],
+      ["-e", `const ct = require("@node-ctypes/comtypes"); const srv = require("@node-ctypes/comtypes/server"); if (ct.version !== "0.4.4" || typeof srv.COMObject !== "function") process.exit(1);`],
       { cwd: pkgRoot, encoding: "utf8" },
     );
     assert.equal(cjsRes.status, 0, cjsRes.stderr);

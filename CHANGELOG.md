@@ -5,6 +5,13 @@ All notable changes to `@node-ctypes/comtypes` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.4] - 2026-12-26
+
+### Fixed
+
+- **Constrained generic `InterfacePointer<I>` and `SyncPointer<I>` TypeScript inference**:
+  - Guarded `any` (`0 extends 1 & T ? Omit<any, keyof COMPointer> : NonNullable<T>`) directly inside the distributive `InterfaceMethods<I>` and `SyncInterfaceMethods<I>` conditional types in `src/interface.ts` instead of introducing an `infer U extends object` constraint in `WithoutPointerMembers<T>`, so constrained generic helpers (`<I extends typeof SomeInterface>(ptr: InterfacePointer<I>)`) preserve all interface methods, properties, asymmetric `get`/`set` variance, and `sync(ptr)` signatures alongside unconstrained `<I extends InterfaceDef<any>>` pointers.
+
 ## [0.4.3] - 2026-12-25
 
 ### Changed
