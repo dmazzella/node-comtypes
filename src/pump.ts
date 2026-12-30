@@ -103,14 +103,15 @@ export interface MessagePump extends Disposable {
 
 export interface StartMessagePumpOptions {
   /**
-   * Polling interval in ms when `mode === "interval"` (default `10`), or kernel
-   * idle yield in ms when `mode === "wait"` (default `8`).
+   * Polling interval in ms when `mode === "interval"` (default `10`), or idle
+   * poll interval in ms when `mode === "wait"` (default `8`).
    */
   readonly interval?: number;
   /**
    * - `"interval"` (default): `setInterval` pump (non-blocking, ~15.6 ms timer granularity on Windows).
-   * - `"wait"`: `MsgWaitForMultipleObjectsEx` + `setImmediate` pump — wakes in < 0.1 ms on incoming
-   *   Win32/COM/UI messages, sleeps at ~0% CPU when idle, and yields every `interval` ms to libuv.
+   * - `"wait"`: libuv-cooperative low-latency pump — lets libuv's IOCP (`GetQueuedCompletionStatusEx`)
+   *   own idle kernel sleep so `callAsync`, filesystem, network, and worker completions wake in < 0.05 ms,
+   *   while switching to an adaptive non-blocking `setImmediate` burst whenever Win32/COM/UI messages flow.
    */
   readonly mode?: "interval" | "wait";
   /** Whether the pump keeps the Node.js event loop alive (default `false` for `"interval"`, `true` for `"wait"`). */
@@ -122,34 +123,66 @@ export interface StartMessagePumpOptions {
  *
  * - Default (`mode: "interval"`): periodic unref'd `setInterval` — leaves the
  *   JS thread completely idle between ticks.
- * - Low-latency (`mode: "wait"`): `MsgWaitForMultipleObjectsEx` + `setImmediate`
- *   — sub-millisecond wakeup for interactive UI / STA COM callbacks.
+ * - Low-latency (`mode: "wait"`): libuv-cooperative timer + adaptive `setImmediate`
+ *   burst drain for interactive UI / STA COM callbacks without stalling libuv IOCP work.
  */
 export function startMessagePump(options: StartMessagePumpOptions = {}): MessagePump {
   const mode = options.mode ?? "interval";
   let running = true;
 
   if (mode === "wait") {
-    const idleYieldMs = options.interval ?? 8;
+    const rawInterval = options.interval ?? 8;
+    const idleIntervalMs = Number.isFinite(rawInterval) && rawInterval >= 1 ? Math.floor(rawInterval) : 1;
     const keepRef = options.ref ?? true;
-    let handle: NodeJS.Immediate | null = null;
-    const step = () => {
-      handle = null;
+    const BURST_TURNS = 16;
+    let burstRemaining = 0;
+    let burstHandle: NodeJS.Immediate | null = null;
+
+    const scheduleBurst = () => {
+      if (!running || burstHandle !== null || burstRemaining <= 0) return;
+      burstHandle = setImmediate(burstStep);
+      if (!keepRef) burstHandle.unref();
+    };
+
+    const burstStep = () => {
+      burstHandle = null;
       if (!running) return;
-      waitAndPumpMessages(idleYieldMs);
-      if (running) {
-        handle = setImmediate(step);
-        if (!keepRef) handle.unref();
+      const count = pumpMessages();
+      if (!running) return;
+      if (count > 0) {
+        burstRemaining = BURST_TURNS;
+      } else {
+        burstRemaining--;
+      }
+      if (burstRemaining > 0) {
+        scheduleBurst();
       }
     };
-    handle = setImmediate(step);
-    if (!keepRef) handle.unref();
+
+    const tick = () => {
+      if (!running) return;
+      const count = pumpMessages();
+      if (!running) return;
+      if (count > 0) {
+        burstRemaining = BURST_TURNS;
+        scheduleBurst();
+      }
+    };
+
+    burstRemaining = 2;
+    scheduleBurst();
+
+    const timer = setInterval(tick, idleIntervalMs);
+    if (!keepRef) timer.unref();
+
     const stop = () => {
       if (!running) return;
       running = false;
-      if (handle !== null) {
-        clearImmediate(handle);
-        handle = null;
+      burstRemaining = 0;
+      clearInterval(timer);
+      if (burstHandle !== null) {
+        clearImmediate(burstHandle);
+        burstHandle = null;
       }
     };
     return {

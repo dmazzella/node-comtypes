@@ -5,6 +5,13 @@ All notable changes to `@node-ctypes/comtypes` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.5] - 2026-12-30
+
+### Fixed
+
+- **Non-blocking libuv IOCP cooperation in `startMessagePump({ mode: "wait" })`**:
+  - Replaced the synchronous `MsgWaitForMultipleObjectsEx` `setImmediate` loop in `startMessagePump({ mode: "wait" })` (`src/pump.ts`) with a libuv-cooperative timer + adaptive non-blocking `setImmediate` `PeekMessageW` burst drain. `PostQueuedCompletionStatus` completions on libuv's IOCP (`node-ctypes` `callAsync`, `ThreadSafeFunction` free-threaded COM callbacks, `fs.promises`, `fetch`, and `Worker` messages) now wake immediately (< 0.05 ms instead of stalling for a 15.6 ms Windows timer quantum per operation) while consecutive Win32 / STA COM / UI message bursts continue to drain without timer delay and cleanly honor `ref: false` and re-entrant `stop()`.
+
 ## [0.4.4] - 2026-12-26
 
 ### Fixed

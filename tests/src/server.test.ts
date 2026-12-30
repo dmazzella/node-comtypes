@@ -522,8 +522,18 @@ describe("low-latency message pump", { skip }, () => {
 
     const pump = startMessagePump({ mode: "wait", interval: 4, ref: false });
     assert.equal(pump.running, true);
-    await delay(20);
-    pump.stop();
+    try {
+      // Regression: mode="wait" must NOT block libuv IOCP (`callAsync`) in MsgWaitForMultipleObjectsEx
+      const GetTickCount64 = kernel32.func("GetTickCount64", ctypes.c_uint64, []);
+      const asyncStart = performance.now();
+      for (let i = 0; i < 60; i++) {
+        await GetTickCount64.callAsync();
+      }
+      const asyncElapsed = performance.now() - asyncStart;
+      assert.ok(asyncElapsed < 300, `Expected non-blocking callAsync completions under active wait pump, took ${asyncElapsed.toFixed(1)}ms`);
+    } finally {
+      pump.stop();
+    }
     assert.equal(pump.running, false);
   });
 });
